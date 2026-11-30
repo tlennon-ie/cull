@@ -252,3 +252,84 @@ def test_export_hf_bad_repo_shape(isolated, capsys):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ── export: every option reaches export_dataset; cull-dataset validate ─────
+
+def _capture_export(monkeypatch) -> dict[str, object]:
+    """Install a fake ``export_profiles`` that records how it was called."""
+    import types
+    seen: dict[str, object] = {}
+    fake = types.ModuleType("export_profiles")
+
+    def _fake(slug, profile, out_dir, **opts):
+        seen.update(slug=slug, profile=profile, out_dir=out_dir, opts=opts)
+        return {"sample_count": 2}
+
+    fake.export_dataset = _fake  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "export_profiles", fake)
+    return seen
+
+
+def test_export_passes_every_option_through(isolated, monkeypatch):
+    cli, _jc, tp = isolated
+    seen = _capture_export(monkeypatch)
+    rc = cli.main([
+        "export", "myjob", "--profile", "cull-dataset", "--out", str(tp / "o"),
+        "--kind", "image", "--caption-profile", "plain", "--trigger-word", "tok",
+        "--train-val-split", "0.2", "--categories", "Keep", "Borderline",
+        "--repeats", "4", "--concept", "c", "--max-samples-per-shard", "10",
+        "--video-bucketing", "fps", "--resolution-bucketing",
+        "--allow-source-prompts",
+    ])
+    assert rc == 0
+    assert seen["profile"] == "cull-dataset"
+    assert seen["opts"] == {
+        "kind": "image", "caption_profile": "plain", "trigger_word": "tok",
+        "train_val_split": 0.2, "categories": ["Keep", "Borderline"], "repeats": 4,
+        "concept": "c", "max_samples_per_shard": 10, "video_bucketing": "fps",
+        "resolution_bucketing": True, "allow_source_prompts": True,
+    }
+
+
+def test_export_without_options_passes_none(isolated, monkeypatch):
+    cli, _jc, tp = isolated
+    seen = _capture_export(monkeypatch)
+    assert cli.main(["export", "myjob", "--profile", "kohya", "--out", str(tp / "o")]) == 0
+    assert seen["opts"] == {}
+
+
+def test_export_kohya_passes_trigger_and_repeats(isolated, monkeypatch):
+    cli, jc, tp = isolated
+    jc.create_job("k2", subject="s")
+    seen = _capture_export(monkeypatch)
+    rc = cli.main(["export", "kohya", "--job", "k2", "--out", str(tp / "o"),
+                   "--trigger-word", "tok", "--repeats", "10", "--concept", "c"])
+    assert rc == 0
+    assert seen["opts"] == {"trigger_word": "tok", "repeats": 10, "concept": "c"}
+
+
+def _contract_fixture(kind: str):
+    from pathlib import Path as _Path
+    return _Path(__file__).resolve().parent / "fixtures" / "cull_dataset" / kind
+
+
+def test_export_validate_accepts_fixture(isolated, capsys):
+    import json as _json
+    cli, _jc, _tp = isolated
+    rc = cli.main(["export", "validate", str(_contract_fixture("image")), "--json"])
+    payload = _json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload["ok"] is True and payload["kind"] == "image"
+
+
+def test_export_validate_fails_naming_item_ids(isolated, capsys, tmp_path):
+    cli, _jc, _tp = isolated
+    import shutil
+    root = tmp_path / "broken"
+    shutil.copytree(_contract_fixture("image"), root)
+    (root / "data" / "img_b.txt").write_text("", encoding="utf-8")
+    rc = cli.main(["export", "validate", str(root)])
+    out = capsys.readouterr().out
+    assert rc == 5
+    assert "ERROR [empty_caption] img_b" in out and "INVALID" in out

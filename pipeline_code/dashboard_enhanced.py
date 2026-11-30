@@ -123,6 +123,11 @@ import scraper_test
 import paths as _paths
 import vision_model_catalog
 import phash_dedup
+import caption_provenance
+import cull_dataset
+import cull_dataset_export
+import dataset_ops
+import export_options
 import export_profiles
 import hf_export
 import scheduler
@@ -3838,6 +3843,27 @@ def api_gallery_insights():
 
 # ── API: prompt save (overwrite, no backup per user spec) ─────────────────────
 
+def _read_text_or_none(path: Path) -> str | None:
+    """Current text of ``path``, or ``None`` when absent / unreadable."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def _mark_caption_reviewed(image_path: Path, *, edited: bool) -> None:
+    """Record that a person saved this caption (``human`` when they changed it).
+
+    Saving the unchanged text is the approval gesture: it marks the caption
+    reviewed and keeps its original source. Best-effort — a provenance write
+    failure must not fail the caption save that already succeeded.
+    """
+    try:
+        caption_provenance.mark_reviewed(image_path, edited=edited)
+    except (OSError, ValueError) as exc:
+        logger.warning("caption provenance not updated for %s: %s", image_path.name, exc)
+
+
 @app.route("/api/prompt", methods=["POST"])
 def api_prompt_save():
     data = request.get_json() or {}
@@ -3849,11 +3875,13 @@ def api_prompt_save():
     if image_path is None:
         return jsonify({"error": "path outside pipeline roots"}), 400
     txt_path = image_path.with_suffix(".txt")
+    previous_text = _read_text_or_none(txt_path)
     try:
         txt_path.write_text(text, encoding="utf-8")
     except OSError as exc:
         logger.warning("prompt write failed: %s", exc)
         return jsonify({"error": "write failed"}), 500
+    _mark_caption_reviewed(image_path, edited=previous_text != text)
     # Invalidate the scan cache so the next /api/stats sees the new prompt.
     with _sorted_cache_lock:
         _sorted_cache["ts"] = 0.0
@@ -3921,10 +3949,12 @@ def api_caption_save():
         return jsonify({"success": False, "data": None,
                         "error": "path outside pipeline roots"}), 400
     txt_path = image_path.with_suffix(".txt")
+    previous_text = _read_text_or_none(txt_path)
     try:
         txt_path.write_text(text, encoding="utf-8")
     except OSError as exc:
         return _err("write failed", exc, 500)
+    _mark_caption_reviewed(image_path, edited=previous_text != text)
     # Invalidate the scan cache so the next /api/stats sees the new caption.
     with _sorted_cache_lock:
         _sorted_cache["ts"] = 0.0
@@ -4065,8 +4095,10 @@ def api_duplicates_delete():
 def api_export_dataset():
     """Export the active (or ?job=) sorted library into a training-ready layout.
 
-    Body: ``{profile, trigger_word?, train_val_split?, resolution_bucketing?,
-    repeats?, video_bucketing?, categories?}``. Validates ``profile`` against
+    Body: ``{profile, ...options}`` where the options are every name in
+    ``export_options.OPTION_NAMES`` (trigger_word, train_val_split, categories,
+    resolution_bucketing, repeats, concept, max_samples_per_shard,
+    video_bucketing, kind, caption_profile). Validates ``profile`` against
     ``export_profiles.PROFILES``, writes under
     ``<base_dir>/exports/<slug>/<profile>_<stamp>`` (never touching the source),
     and returns ``{success, data: <summary>, error}``.
@@ -4081,40 +4113,99 @@ def api_export_dataset():
         return jsonify({"success": False, "data": None,
                         "error": f"profile must be one of {list(export_profiles.PROFILES)}"}), 400
 
-    # Collect the allowed options, validating the scalar shapes here so a
-    # malformed value (e.g. a dict where an int is expected) returns a clean 400
-    # rather than a TypeError that would fall through to the 500 branch.
-    opts: dict[str, Any] = {}
-    for key in ("trigger_word", "train_val_split", "resolution_bucketing",
-                "repeats", "video_bucketing", "categories"):
-        if key not in data or data[key] in (None, ""):
-            continue
-        val = data[key]
-        if key in ("train_val_split", "repeats") and not isinstance(val, (int, float)):
-            return jsonify({"success": False, "data": None,
-                            "error": f"{key} must be a number"}), 400
-        if key in ("trigger_word", "video_bucketing") and not isinstance(val, str):
-            return jsonify({"success": False, "data": None,
-                            "error": f"{key} must be a string"}), 400
-        # bool is a subclass of int, so check it explicitly (and before any int
-        # coercion) so a stray dict/str for the bucketing flag is a clean 400.
-        if key == "resolution_bucketing" and not isinstance(val, bool):
-            return jsonify({"success": False, "data": None,
-                            "error": "resolution_bucketing must be a boolean"}), 400
-        if key == "categories" and not isinstance(val, list):
-            return jsonify({"success": False, "data": None,
-                            "error": "categories must be a list"}), 400
-        opts[key] = val
+    # One shared allow-list + shape check for every export surface (CLI, MCP,
+    # API): a malformed value is a clean 400 with a fixed message, never a
+    # TypeError that would fall through to the 500 branch.
+    try:
+        opts = export_options.clean_options(data)
+    except export_options.ExportOptionError as exc:
+        return jsonify({"success": False, "data": None, "error": str(exc)}), 400
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     out_dir = _paths.base_dir() / "exports" / slug / f"{profile}_{stamp}"
     try:
         summary = export_profiles.export_dataset(slug, profile, out_dir, **opts)
+    except cull_dataset.DatasetContractError as exc:
+        # A contract failure is the user's to fix, so it is reported in full:
+        # the message is composed by cull_dataset_export from item ids and
+        # sorted-library-relative names only (no traceback, no secrets).
+        logger.warning("cull-dataset export refused for %s: %s", slug, exc)
+        return jsonify({"success": False, "error": str(exc),
+                        "data": {"item_ids": list(exc.item_ids)}}), 422
     except ValueError as exc:  # bad option / unknown profile
         return _err("invalid export option", exc, 400)
     except Exception as exc:  # noqa: BLE001 - export I/O failure shouldn't 500-crash
         return _err("dataset export failed", exc, 500)
     return jsonify({"success": True, "data": summary, "error": None})
+
+
+# ── API: caption profiles + manual edit pairing ───────────────────────────────
+
+_MAX_PAIR_CONTROLS: int = 3
+
+
+@app.route("/api/caption/profiles", methods=["GET"])
+def api_caption_profiles():
+    """Per-model caption profiles (``?kind=`` filters to one dataset kind).
+
+    Envelope: ``{success, data:{note, profiles:[...]}, error}``.
+    """
+    kind = (request.args.get("kind") or "").strip() or None
+    try:
+        return jsonify({"success": True, "error": None,
+                        "data": dataset_ops.list_caption_profiles(kind)})
+    except dataset_ops.DatasetOpError as exc:
+        return _err("unknown dataset kind", exc, 400)
+
+
+@app.route("/api/pairs", methods=["GET"])
+def api_pair_get():
+    """Describe the edit pair of ``?path=<target image>`` (inside queue/sorted)."""
+    target = safe_inside(request.args.get("path", ""), [PIPELINE_QUEUE, PIPELINE_SORTED])
+    if target is None or not target.is_file():
+        return jsonify({"success": False, "data": None,
+                        "error": "path outside pipeline roots"}), 400
+    try:
+        return jsonify({"success": True, "error": None, "data": dataset_ops.pair_info(target)})
+    except dataset_ops.DatasetOpError as exc:
+        return _err("edit pair is invalid", exc, 422)
+
+
+@app.route("/api/pairs", methods=["POST"])
+def api_pair_save():
+    """Manually pair an edited result with its source image(s).
+
+    Body: ``{target, controls:[path, …], instruction?, replace?}`` — control_1
+    (the source) first, at most three. Every path must resolve inside the
+    queue/sorted roots. The pairing is exactly what was sent: nothing is
+    matched or guessed, and control images are copied, never moved.
+    """
+    data = request.get_json() or {}
+    raw_controls = data.get("controls")
+    instruction = data.get("instruction")
+    if not isinstance(raw_controls, list) or not 1 <= len(raw_controls) <= _MAX_PAIR_CONTROLS \
+            or not all(isinstance(c, str) for c in raw_controls):
+        return jsonify({"success": False, "data": None,
+                        "error": f"controls must list 1-{_MAX_PAIR_CONTROLS} image paths"}), 400
+    if instruction is not None and (
+            not isinstance(instruction, str) or len(instruction) > _MAX_CAPTION_CHARS):
+        return jsonify({"success": False, "data": None,
+                        "error": "instruction must be a string within the caption limit"}), 400
+    roots = [PIPELINE_QUEUE, PIPELINE_SORTED]
+    target = safe_inside(data.get("target") or "", roots)
+    controls = [safe_inside(raw, roots) for raw in raw_controls]
+    if target is None or any(c is None for c in controls):
+        return jsonify({"success": False, "data": None,
+                        "error": "path outside pipeline roots"}), 400
+    try:
+        info = dataset_ops.pair_manually(
+            target, controls, instruction=instruction, replace=data.get("replace") is True)
+    except dataset_ops.DatasetOpError as exc:
+        return _err("could not pair these images (already paired, unreadable, "
+                    "or the same image used twice)", exc, 422)
+    except OSError as exc:
+        return _err("pair write failed", exc, 500)
+    return jsonify({"success": True, "data": info, "error": None})
 
 
 # ── API: push a curated dataset to HuggingFace ────────────────────────────────
@@ -9531,11 +9622,46 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
               </template>
             </select>
           </label>
-          <label class="flex items-center gap-2 mt-6">
+          <label class="block" x-show="exportForm.profile === 'kohya'">
+            <span class="text-xs text-slate-400">Concept folder name (kohya)</span>
+            <input x-model="exportForm.concept" placeholder="concept"
+              class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1"/>
+          </label>
+          <label class="block" x-show="exportForm.profile === 'webdataset'">
+            <span class="text-xs text-slate-400">Samples per shard (webdataset)</span>
+            <input x-model="exportForm.max_samples_per_shard" type="number" min="1" placeholder="1000"
+              class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1"/>
+          </label>
+          <label class="block" x-show="exportForm.profile === 'cull-dataset'">
+            <span class="text-xs text-slate-400">Dataset kind (cull-dataset)</span>
+            <select x-model="exportForm.kind" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1">
+              <template x-for="k in cullDatasetKinds" :key="k">
+                <option :value="k" :selected="exportForm.kind === k" x-text="k"></option>
+              </template>
+            </select>
+          </label>
+          <label class="block" x-show="exportForm.profile === 'cull-dataset'">
+            <span class="text-xs text-slate-400">Caption profile (model family)</span>
+            <select x-model="exportForm.caption_profile" class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1">
+              <option value="" :selected="!exportForm.caption_profile">(default for this kind)</option>
+              <template x-for="p in captionProfiles.filter(p => p.kinds.includes(exportForm.kind))" :key="p.id">
+                <option :value="p.id" :selected="exportForm.caption_profile === p.id"
+                        x-text="p.label + ' — ' + p.layout + (p.token_limit ? ', ~' + p.token_limit + ' tokens' : ', limit unverified')"></option>
+              </template>
+            </select>
+          </label>
+          <label class="flex items-center gap-2 mt-6" x-show="exportForm.profile === 'cull-dataset'">
+            <input type="checkbox" x-model="exportForm.allow_source_prompts" class="accent-indigo-500"/>
+            <span class="text-sm">Export scraped generation prompts as captions</span>
+          </label>
+          <label class="flex items-center gap-2 mt-6" x-show="exportForm.profile !== 'cull-dataset'">
             <input type="checkbox" x-model="exportForm.resolution_bucketing" class="accent-indigo-500"/>
             <span class="text-sm">Bucket by resolution</span>
           </label>
         </div>
+        <p x-show="exportForm.profile === 'cull-dataset'" class="text-xs text-slate-400 mt-3">
+          Writes the <code>cull-dataset</code> v1 contract for Bracket: <code>cull-dataset.json</code> + <code>data/&lt;id&gt;</code> files with final caption sidecars. Every item needs a caption — the export stops and lists the ids that have none. Scraped prompts are refused unless you tick the box. <code>image_edit</code> exports edit pairs only; a model-drafted instruction must be reviewed (saved in the caption editor) first. A profile is a caption format, not proof that a trainer supports the model.
+        </p>
         <div class="mt-4 flex items-center gap-3">
           <button @click="runDatasetExport()" :disabled="exportForm.running"
                   class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded text-sm disabled:opacity-50">
@@ -9547,6 +9673,50 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
           <span x-show="exportForm.error" class="text-xs text-rose-300" x-text="exportForm.error"></span>
         </div>
         <div x-show="exportForm.summary" x-cloak class="mt-3 bg-slate-900/70 border border-slate-700 rounded p-3 text-xs font-mono whitespace-pre-wrap" x-text="exportForm.summary ? JSON.stringify(exportForm.summary, null, 2) : ''"></div>
+      </div>
+
+      <div class="card rounded-xl p-5">
+        <h3 class="font-semibold mb-1">Edit pairs</h3>
+        <p class="text-xs text-slate-400 mb-3">Pair an edited result with its source image for <code>image_edit</code> datasets. Paste image paths from this job's library (the gallery shows each path). The source is copied next to the result as <em>control 1</em>; nothing is matched or guessed. For whole folders use <code>cull pairs ingest</code>.</p>
+        <div class="grid md:grid-cols-2 gap-4">
+          <label class="block">
+            <span class="text-xs text-slate-400">Edited result (target) path</span>
+            <input x-model="pairForm.target" @change="loadPair()" placeholder="…/sorted/&lt;job&gt;/Keep/source/after.png"
+              class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1 font-mono text-xs"/>
+          </label>
+          <label class="block">
+            <span class="text-xs text-slate-400">Source image (control 1) path</span>
+            <input x-model="pairForm.control" placeholder="…/sorted/&lt;job&gt;/Keep/source/before.png"
+              class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1 font-mono text-xs"/>
+          </label>
+          <label class="block md:col-span-2">
+            <span class="text-xs text-slate-400">Edit instruction (one imperative sentence naming only what changes)</span>
+            <input x-model="pairForm.instruction" placeholder="Make the car red."
+              class="w-full bg-slate-800 border border-slate-700 rounded px-3 py-2 mt-1"/>
+          </label>
+        </div>
+        <div class="mt-4 flex items-center gap-3 flex-wrap">
+          <button @click="savePair()" :disabled="pairForm.saving || !pairForm.target.trim() || !pairForm.control.trim()"
+                  class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded text-sm disabled:opacity-50">
+            <span x-text="pairForm.saving ? 'Pairing…' : 'Pair images'"></span>
+          </button>
+          <label class="flex items-center gap-2 text-sm">
+            <input type="checkbox" x-model="pairForm.replace" class="accent-indigo-500"/> Replace an existing pair
+          </label>
+          <span x-show="pairForm.error" class="text-xs text-rose-300" x-text="pairForm.error"></span>
+        </div>
+        <div x-show="pairForm.info && pairForm.info.is_pair" x-cloak class="mt-3 flex items-start gap-3 bg-slate-900/70 border border-slate-700 rounded p-3 text-xs">
+          <template x-for="c in (pairForm.info ? pairForm.info.controls : [])" :key="c">
+            <img :src="'/api/thumbnail?size=160&path=' + encodeURIComponent(c)" alt="control image" class="w-20 h-20 object-cover rounded border border-slate-700"/>
+          </template>
+          <span class="text-slate-400 self-center">→</span>
+          <img :src="'/api/thumbnail?size=160&path=' + encodeURIComponent(pairForm.info ? pairForm.info.target : '')" alt="edited result" class="w-20 h-20 object-cover rounded border border-slate-700"/>
+          <div class="self-center">
+            <div x-text="pairForm.info ? (pairForm.info.instruction || '(no instruction yet)') : ''"></div>
+            <div class="text-slate-400" x-text="pairForm.info ? ('instruction source: ' + (pairForm.info.caption_source || 'unknown') + (pairForm.info.reviewed ? ', reviewed' : ', not reviewed')) : ''"></div>
+            <div class="text-rose-300" x-show="pairForm.info && pairForm.info.missing_controls.length" x-text="'missing control file(s): ' + (pairForm.info ? pairForm.info.missing_controls.length : 0)"></div>
+          </div>
+        </div>
       </div>
 
       <div class="card rounded-xl p-5">
@@ -12237,8 +12407,14 @@ function dashboard() {
     sim: { open: false, loading: false, results: [], message: '', sourceName: '' },
     exportForm: { profile: 'kohya', trigger_word: '', train_val_split: '',
                   resolution_bucketing: false, repeats: '', video_bucketing: '',
+                  concept: '', max_samples_per_shard: '', kind: 'image', caption_profile: '',
+                  allow_source_prompts: false,
                   running: false, summary: null, error: '' },
+    captionProfiles: {{ caption_profiles_json|safe }},
+    pairForm: { target: '', control: '', instruction: '', replace: false,
+                saving: false, error: '', info: null },
     exportProfiles: {{ export_profiles_json|safe }},
+    cullDatasetKinds: {{ cull_dataset_kinds_json|safe }},
     videoBucketModes: {{ video_bucket_modes_json|safe }},
     // Caption styles sourced from vision_prompt.CAPTION_STYLES (server-injected)
     // so the dropdown stays in lockstep with the prompt builder + validator.
@@ -14503,11 +14679,20 @@ function dashboard() {
     async runDatasetExport() {
       this.exportForm.running = true; this.exportForm.error = ''; this.exportForm.summary = null;
       const f = this.exportForm;
-      const body = { profile: f.profile, resolution_bucketing: !!f.resolution_bucketing };
+      const isContract = f.profile === 'cull-dataset';
+      const body = { profile: f.profile };
+      if (!isContract) body.resolution_bucketing = !!f.resolution_bucketing;
       if (f.trigger_word.trim()) body.trigger_word = f.trigger_word.trim();
       if (String(f.train_val_split).trim()) body.train_val_split = parseFloat(f.train_val_split);
       if (String(f.repeats).trim()) body.repeats = parseInt(f.repeats, 10);
       if (f.video_bucketing) body.video_bucketing = f.video_bucketing;
+      if (f.profile === 'kohya' && f.concept.trim()) body.concept = f.concept.trim();
+      if (f.profile === 'webdataset' && String(f.max_samples_per_shard).trim()) body.max_samples_per_shard = parseInt(f.max_samples_per_shard, 10);
+      if (isContract) {
+        body.kind = f.kind;
+        if (f.caption_profile.trim()) body.caption_profile = f.caption_profile.trim();
+        if (f.allow_source_prompts) body.allow_source_prompts = true;
+      }
       try {
         const r = await fetch('/api/export/dataset', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
@@ -14517,6 +14702,34 @@ function dashboard() {
         else { this.exportForm.error = j.error || 'export failed'; }
       } catch (e) { this.exportForm.error = 'network error'; }
       this.exportForm.running = false;
+    },
+
+    // ── Edit pairs (manual pairing) ──────────────────────────────────────────
+    async loadPair() {
+      const target = this.pairForm.target.trim();
+      this.pairForm.info = null; this.pairForm.error = '';
+      if (!target) return;
+      try {
+        const r = await fetch('/api/pairs?path=' + encodeURIComponent(target));
+        const j = await r.json();
+        if (j.success) this.pairForm.info = j.data;
+        else this.pairForm.error = j.error || 'could not read pair';
+      } catch (e) { this.pairForm.error = 'network error'; }
+    },
+    async savePair() {
+      const f = this.pairForm;
+      f.saving = true; f.error = '';
+      const body = { target: f.target.trim(), controls: [f.control.trim()], replace: !!f.replace };
+      if (f.instruction.trim()) body.instruction = f.instruction.trim();
+      try {
+        const r = await fetch('/api/pairs', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        });
+        const j = await r.json();
+        if (j.success) { f.info = j.data; this.notify('Images paired', 'info'); }
+        else { f.error = j.error || 'pairing failed'; }
+      } catch (e) { f.error = 'network error'; }
+      f.saving = false;
     },
 
     // ── Push to HuggingFace ──────────────────────────────────────────────────
@@ -15868,6 +16081,8 @@ def dashboard():
         priority_weight_max=job_config.PRIORITY_WEIGHT_MAX,
         priority_weight_default=job_config.PRIORITY_WEIGHT_DEFAULT,
         export_profiles_json=json.dumps(list(export_profiles.PROFILES)),
+        cull_dataset_kinds_json=json.dumps(list(cull_dataset_export.SUPPORTED_KINDS)),
+        caption_profiles_json=json.dumps(dataset_ops.list_caption_profiles()["profiles"]),
         video_bucket_modes_json=json.dumps(list(export_profiles.VIDEO_BUCKET_MODES)),
         caption_styles_json=json.dumps(list(vision_prompt.CAPTION_STYLES)),
     )

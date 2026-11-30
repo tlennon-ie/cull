@@ -369,3 +369,36 @@ def test_index_renders_200_with_culling_markup(client):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ── caption saves record human review (caption provenance) ──────────────────
+
+def test_caption_edit_marks_provenance_human_and_reviewed(client):
+    c, dash, _ = client
+    img = _make_sorted_image(dash, "Keep")
+    dash.caption_provenance.write_provenance(
+        img, dash.caption_provenance.CaptionProvenance(source="vlm", profile="flux1", model="m"))
+    r = c.post("/api/caption", json={"path": str(img), "text": "a rewritten caption"})
+    assert r.status_code == 200
+    record = dash.caption_provenance.read_provenance(img)
+    assert (record.source, record.reviewed, record.profile) == ("human", True, "flux1")
+
+
+def test_caption_save_unchanged_is_an_approval_that_keeps_the_source(client):
+    c, dash, _ = client
+    img = _make_sorted_image(dash, "Keep")
+    dash.caption_provenance.write_provenance(
+        img, dash.caption_provenance.CaptionProvenance(source="vlm"))
+    r = c.post("/api/caption", json={"path": str(img), "text": "original caption"})
+    assert r.status_code == 200
+    record = dash.caption_provenance.read_provenance(img)
+    assert (record.source, record.reviewed) == ("vlm", True)
+
+
+def test_prompt_save_also_records_human_review(client):
+    c, dash, _ = client
+    img = _make_sorted_image(dash, "Keep")
+    r = c.post("/api/prompt", json={"path": str(img), "text": "typed by a person"})
+    assert r.status_code == 200
+    record = dash.caption_provenance.read_provenance(img)
+    assert (record.source, record.reviewed) == ("human", True)

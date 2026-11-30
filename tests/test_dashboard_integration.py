@@ -565,3 +565,166 @@ def test_caption_style_still_rejects_garbage(client):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+# ── /api/export/dataset: shared option allow-list + cull-dataset profile ──────
+
+def test_export_dataset_forwards_every_allowed_option(client, monkeypatch):
+    c, dash, _ = client
+    dash.job_config.create_job("Opt", subject="x")
+    dash.job_config.activate("opt")
+    seen = {}
+
+    def fake_export(slug, profile, out_dir, **opts):
+        seen.update(profile=profile, opts=opts)
+        return {"sample_count": 1}
+
+    monkeypatch.setattr(dash.export_profiles, "export_dataset", fake_export)
+    options = {
+        "trigger_word": "tok", "train_val_split": 0.1, "categories": ["Keep"],
+        "resolution_bucketing": True, "repeats": 2, "concept": "c",
+        "max_samples_per_shard": 10, "video_bucketing": "fps",
+        "kind": "image", "caption_profile": "plain", "allow_source_prompts": True,
+    }
+    r = c.post("/api/export/dataset", json={"profile": "cull-dataset", "evil": 1, **options})
+    assert r.status_code == 200
+    assert seen == {"profile": "cull-dataset", "opts": options}
+
+
+@pytest.mark.parametrize("bad", [
+    {"repeats": "many"}, {"concept": 5}, {"max_samples_per_shard": {}},
+    {"kind": []}, {"resolution_bucketing": "yes"}, {"categories": "Keep"},
+])
+def test_export_dataset_rejects_wrongly_shaped_options(client, monkeypatch, bad):
+    c, dash, _ = client
+    dash.job_config.create_job("Shape", subject="x")
+    dash.job_config.activate("shape")
+    monkeypatch.setattr(dash.export_profiles, "export_dataset",
+                        lambda *a, **k: pytest.fail("must not export"))
+    r = c.post("/api/export/dataset", json={"profile": "kohya", **bad})
+    assert r.status_code == 400
+    assert "must be" in r.get_json()["error"]
+
+
+def _seed_contract_image(dash, slug, name, caption):
+    import categories
+    from PIL import Image
+    folder = dash._paths.sorted_dir(slug) / categories.get_categories()[0] / "civitai"
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (16, 16), "red").save(folder / name, format="PNG")
+    if caption is not None:
+        (folder / name).with_suffix(".txt").write_text(caption, encoding="utf-8")
+        dash.caption_provenance.write_provenance(
+            folder / name, dash.caption_provenance.CaptionProvenance(source="sidecar"))
+
+
+def test_export_dataset_contract_failure_names_item_ids(client):
+    c, dash, _ = client
+    dash.job_config.create_job("Con", subject="x")
+    dash.job_config.activate("con")
+    _seed_contract_image(dash, "con", "nocap.png", None)
+    r = c.post("/api/export/dataset", json={"profile": "cull-dataset"})
+    body = r.get_json()
+    assert r.status_code == 422
+    assert body["success"] is False
+    assert body["data"]["item_ids"] == ["nocap"]
+    assert "nocap" in body["error"]
+
+
+def test_export_dataset_cull_dataset_end_to_end(client):
+    c, dash, _ = client
+    dash.job_config.create_job("E2e", subject="x")
+    dash.job_config.activate("e2e")
+    _seed_contract_image(dash, "e2e", "one.png", "a red square")
+    import cull_dataset
+    r = c.post("/api/export/dataset", json={"profile": "cull-dataset", "trigger_word": "tok"})
+    assert r.status_code == 200
+    data = r.get_json()["data"]
+    assert data["kind"] == "image" and data["sample_count"] == 1
+    assert cull_dataset.validate_export(data["out_dir"]).issues == ()
+
+
+# ── /api/caption/profiles + /api/pairs (manual edit pairing) ──────────────────
+
+def _job_image(dash, slug, name, colour="red"):
+    import categories
+    from PIL import Image
+    folder = dash._paths.sorted_dir(slug) / categories.get_categories()[0] / "civitai"
+    folder.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (24, 24), colour).save(folder / name, format="PNG")
+    return folder / name
+
+
+def test_caption_profiles_endpoint_lists_and_filters(client):
+    c, _dash, _ = client
+    everything = c.get("/api/caption/profiles").get_json()
+    music = c.get("/api/caption/profiles?kind=music").get_json()
+    assert everything["success"] is True
+    assert {"plain", "z_image", "ideogram4"} <= {p["id"] for p in everything["data"]["profiles"]}
+    assert [p["id"] for p in music["data"]["profiles"]] == ["ace_step_15", "ace_step_xl", "yue2"]
+    assert c.get("/api/caption/profiles?kind=bogus").status_code == 400
+
+
+def test_pairs_post_pairs_two_library_images_and_get_describes_it(client):
+    c, dash, _ = client
+    dash.job_config.create_job("Pj", subject="x")
+    target = _job_image(dash, "pj", "after.png", "blue")
+    source = _job_image(dash, "pj", "before.png", "red")
+    r = c.post("/api/pairs", json={
+        "target": str(target), "controls": [str(source)], "instruction": "Make it blue."})
+    assert r.status_code == 200
+    data = r.get_json()["data"]
+    assert data["is_pair"] is True and len(data["controls"]) == 1
+    assert data["instruction"] == "Make it blue."
+    assert (data["caption_source"], data["reviewed"]) == ("human", True)
+    assert source.is_file()  # the source is copied, never moved
+    again = c.get("/api/pairs", query_string={"path": str(target)}).get_json()["data"]
+    assert again == data
+    plain = c.get("/api/pairs", query_string={"path": str(source)}).get_json()["data"]
+    assert plain["is_pair"] is False
+
+
+def test_pairs_post_refuses_paths_outside_the_library(client, tmp_path):
+    c, dash, _ = client
+    dash.job_config.create_job("Pk", subject="x")
+    target = _job_image(dash, "pk", "after.png")
+    from PIL import Image
+    outside = tmp_path.parent / "outside_before.png"
+    Image.new("RGB", (24, 24), "red").save(outside, format="PNG")
+    try:
+        r = c.post("/api/pairs", json={"target": str(target), "controls": [str(outside)]})
+        assert r.status_code == 400
+        r = c.post("/api/pairs", json={"target": "/etc/passwd", "controls": [str(target)]})
+        assert r.status_code == 400
+        assert c.get("/api/pairs", query_string={"path": str(outside)}).status_code == 400
+    finally:
+        outside.unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("controls", [None, [], "a.png", [1], ["a", "b", "c", "d"]])
+def test_pairs_post_validates_control_list_shape(client, controls):
+    c, dash, _ = client
+    dash.job_config.create_job("Pl", subject="x")
+    target = _job_image(dash, "pl", "after.png")
+    r = c.post("/api/pairs", json={"target": str(target), "controls": controls})
+    assert r.status_code == 400
+
+
+def test_pairs_post_will_not_silently_replace_or_self_pair(client):
+    c, dash, _ = client
+    dash.job_config.create_job("Pm", subject="x")
+    target = _job_image(dash, "pm", "after.png", "blue")
+    source = _job_image(dash, "pm", "before.png", "red")
+    assert c.post("/api/pairs", json={"target": str(target), "controls": [str(target)]}).status_code == 422
+    assert c.post("/api/pairs", json={"target": str(target), "controls": [str(source)]}).status_code == 200
+    assert c.post("/api/pairs", json={"target": str(target), "controls": [str(source)]}).status_code == 422
+    r = c.post("/api/pairs", json={"target": str(target), "controls": [str(source)], "replace": True})
+    assert r.status_code == 200
+
+
+def test_pairs_error_does_not_leak_exception_text(client):
+    c, dash, _ = client
+    dash.job_config.create_job("Pn", subject="x")
+    target = _job_image(dash, "pn", "after.png")
+    r = c.post("/api/pairs", json={"target": str(target), "controls": [str(target)]})
+    assert str(target) not in r.get_json()["error"]

@@ -75,7 +75,8 @@ def _error_payload(result) -> dict:
     """Unwrap an error tool response (``CallToolResult`` with isError=True)."""
     from mcp.types import CallToolResult
     assert isinstance(result, CallToolResult), f"expected CallToolResult, got {type(result).__name__}"
-    assert result.isError is True
+    import mcp_server
+    assert mcp_server.is_error_result(result) is True
     body = result.content[0]
     assert getattr(body, "type", None) == "text"
     return json.loads(body.text)
@@ -118,11 +119,13 @@ def test_build_server_wires_tools_defs(isolated):
     """Building the SDK Server registers every tool as a Tool object."""
     mcp_server, _jc, _ = isolated
     server = mcp_server._build_server()
-    # ``server._tool_cache`` is only populated on list_tools invocation; instead
-    # verify the decorator was called and the request-handlers table is armed.
-    from mcp.types import ListToolsRequest, CallToolRequest
-    assert ListToolsRequest in server.request_handlers
-    assert CallToolRequest in server.request_handlers
+    if hasattr(server, "request_handlers"):  # SDK 1.x: decorator-registered
+        from mcp.types import ListToolsRequest, CallToolRequest
+        assert ListToolsRequest in server.request_handlers
+        assert CallToolRequest in server.request_handlers
+    else:  # SDK 2.x: constructor-registered, looked up by method name
+        assert server.get_request_handler("tools/list") is not None
+        assert server.get_request_handler("tools/call") is not None
 
 
 # ── Presets ─────────────────────────────────────────────────────────────────
@@ -392,3 +395,137 @@ def test_unknown_tool_yields_error_envelope(isolated):
 
 if __name__ == "__main__":  # python tests/test_mcp_server.py
     raise SystemExit(pytest.main([__file__, "-q"]))
+
+
+# ── cull-dataset export + validation tools ─────────────────────────────────
+
+def _seed_sorted_image(slug: str, name: str, caption: str | None = "a caption") -> Path:
+    """Drop one PNG (+ optional caption) into the first KEPT category of ``slug``."""
+    import categories
+    import paths
+    from PIL import Image
+    folder = paths.sorted_dir(slug) / categories.get_categories()[0] / "civitai"
+    folder.mkdir(parents=True, exist_ok=True)
+    image = folder / name
+    Image.new("RGB", (16, 16), "red").save(image, format="PNG")
+    if caption is not None:
+        image.with_suffix(".txt").write_text(caption, encoding="utf-8")
+        import caption_provenance
+        caption_provenance.write_provenance(
+            image, caption_provenance.CaptionProvenance(source="sidecar"))
+    return image
+
+
+def test_dataset_tools_are_registered_with_every_export_option(isolated):
+    mcp_server, _jc, _ = isolated
+    import export_options
+    assert {"cull_export_dataset", "cull_validate_dataset"} <= set(mcp_server.list_tool_names())
+    for tool in ("cull_export_dataset", "cull_export_kohya"):
+        props = mcp_server.TOOLS[tool][2]["properties"]
+        assert set(export_options.OPTION_NAMES) <= set(props), tool
+    assert "cull-dataset" in mcp_server.TOOLS["cull_export_dataset"][2]["properties"]["profile"]["enum"]
+
+
+def test_export_dataset_writes_a_valid_contract_export(isolated, tmp_path):
+    mcp_server, jc, _ = isolated
+    jc.create_job("cdx")
+    _seed_sorted_image("cdx", "one.png", "a red square")
+    out = tmp_path / "contract_out"
+    payload = _text_payload(mcp_server.dispatch("cull_export_dataset", {
+        "slug": "cdx", "out_dir": str(out), "trigger_word": "tok",
+        "kind": "image", "caption_profile": "plain",
+    }))
+    assert payload["profile"] == "cull-dataset"
+    assert payload["sample_count"] == 1
+    assert (out / "data" / "one.txt").read_text(encoding="utf-8") == "tok, a red square"
+    report = _text_payload(mcp_server.dispatch(
+        "cull_validate_dataset", {"export_dir": str(out)}))
+    assert report["ok"] is True and report["kind"] == "image" and report["item_count"] == 1
+
+
+def test_export_dataset_error_names_uncaptioned_item_ids(isolated, tmp_path):
+    mcp_server, jc, _ = isolated
+    jc.create_job("cdy")
+    _seed_sorted_image("cdy", "good.png")
+    _seed_sorted_image("cdy", "nocap.png", caption=None)
+    err = _error_payload(mcp_server.dispatch(
+        "cull_export_dataset", {"slug": "cdy", "out_dir": str(tmp_path / "o")}))
+    assert err["item_ids"] == ["nocap"]
+    assert "nocap" in err["error"]
+
+
+def test_export_dataset_rejects_wrongly_shaped_option(isolated, tmp_path):
+    mcp_server, jc, _ = isolated
+    jc.create_job("cdz")
+    err = _error_payload(mcp_server.dispatch("cull_export_dataset", {
+        "slug": "cdz", "out_dir": str(tmp_path / "o"), "train_val_split": "lots"}))
+    assert "train_val_split must be a number" in err["error"]
+
+
+def test_export_kohya_forwards_options(isolated, tmp_path):
+    mcp_server, jc, _ = isolated
+    jc.create_job("kopt")
+    _seed_sorted_image("kopt", "one.png", "a cat")
+    out = tmp_path / "k"
+    _text_payload(mcp_server.dispatch("cull_export_kohya", {
+        "slug": "kopt", "out_dir": str(out), "trigger_word": "tok",
+        "repeats": 3, "concept": "thing"}))
+    assert (out / "3_thing" / "one.txt").read_text(encoding="utf-8") == "tok, a cat"
+
+
+def test_validate_dataset_reports_errors_without_raising(isolated, tmp_path):
+    mcp_server, _jc, _ = isolated
+    report = _text_payload(mcp_server.dispatch(
+        "cull_validate_dataset", {"export_dir": str(tmp_path / "nothing_here")}))
+    assert report["ok"] is False
+    assert report["errors"][0]["code"] == "bad_manifest"
+
+
+# ── SDK 1.x / 2.x compatibility ────────────────────────────────────────────
+
+def test_error_flag_helper_reads_either_sdk_spelling(isolated):
+    mcp_server, _jc, _ = isolated
+    assert mcp_server.is_error_result(mcp_server._error("boom")) is True
+    assert mcp_server.is_error_result(mcp_server._ok({"a": 1})) is False
+
+
+def test_happy_path_content_is_wrapped_into_a_call_tool_result(isolated):
+    from mcp.types import CallToolResult
+    mcp_server, _jc, _ = isolated
+    wrapped = mcp_server.as_call_tool_result(mcp_server.dispatch("cull_list_presets", {}))
+    assert isinstance(wrapped, CallToolResult)
+    assert mcp_server.is_error_result(wrapped) is False
+    assert json.loads(wrapped.content[0].text)
+    error = mcp_server._error("boom")
+    assert mcp_server.as_call_tool_result(error) is error
+
+
+def test_v2_style_handlers_list_and_call_tools(isolated):
+    """The constructor-style handlers (SDK 2.x) serve the same registry."""
+    import asyncio
+    import types as pytypes
+    mcp_server, _jc, _ = isolated
+    captured: dict = {}
+
+    class _FakeServer:
+        def __init__(self, name, *, on_list_tools, on_call_tool):
+            captured.update(name=name, list=on_list_tools, call=on_call_tool)
+
+    try:
+        from mcp.types import ListToolsResult  # noqa: F401
+    except ImportError:
+        pytest.skip("SDK without ListToolsResult")
+    original = mcp_server._MCPServer
+    mcp_server._MCPServer = _FakeServer
+    try:
+        mcp_server._build_server()
+    finally:
+        mcp_server._MCPServer = original
+    listed = asyncio.run(captured["list"](None, None))
+    assert {t.name for t in listed.tools} == set(mcp_server.list_tool_names())
+    params = pytypes.SimpleNamespace(name="cull_get_preset", arguments={"name": "nope"})
+    failed = asyncio.run(captured["call"](None, params))
+    assert mcp_server.is_error_result(failed) is True
+    ok = asyncio.run(captured["call"](
+        None, pytypes.SimpleNamespace(name="cull_list_presets", arguments=None)))
+    assert mcp_server.is_error_result(ok) is False

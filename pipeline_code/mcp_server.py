@@ -798,7 +798,9 @@ def tool_export_kohya(args: dict[str, Any]) -> list["_TextContent"] | "_CallTool
     except Exception as exc:
         return _error(f"export_profiles unavailable: {exc}")
     try:
-        summary = export_profiles.export_dataset(slug, "kohya", Path(out_dir))
+        import export_options
+        opts = export_options.clean_options(args)
+        summary = export_profiles.export_dataset(slug, "kohya", Path(out_dir), **opts)
     except (ValueError, OSError) as exc:
         return _error(f"export failed: {exc}", slug=slug)
     return _ok({
@@ -808,6 +810,50 @@ def tool_export_kohya(args: dict[str, Any]) -> list["_TextContent"] | "_CallTool
         "sample_count": summary.get("sample_count", 0),
         "categories": summary.get("categories", []),
     })
+
+
+# ── Tools: cull_export_dataset / cull_validate_dataset ─────────────────────
+
+_DEFAULT_EXPORT_PROFILE = "cull-dataset"
+_EXPORT_PROFILE_NAMES = ["kohya", "webdataset", "folders", "clip_caption", "cull-dataset"]
+
+
+def _export_option_properties() -> dict[str, Any]:
+    """JSON-schema properties for every export option (shared allow-list)."""
+    import export_options
+    return export_options.json_schema_properties()
+
+
+def tool_export_dataset(args: dict[str, Any]) -> list["_TextContent"] | "_CallToolResult":
+    """Export with any profile and every option (default: ``cull-dataset``)."""
+    slug = _validated_slug(args.get("slug"))
+    out_dir = str(args.get("out_dir") or "").strip()
+    if not out_dir:
+        return _error("out_dir is required")
+    profile = str(args.get("profile") or _DEFAULT_EXPORT_PROFILE).strip()
+    try:
+        import export_options
+        import export_profiles
+    except Exception as exc:
+        return _error(f"export_profiles unavailable: {exc}")
+    try:
+        opts = export_options.clean_options(args)
+        summary = export_profiles.export_dataset(slug, profile, Path(out_dir), **opts)
+    except (ValueError, OSError) as exc:
+        return _error(f"export failed: {exc}", slug=slug, profile=profile,
+                      item_ids=list(getattr(exc, "item_ids", ())))
+    return _ok(summary)
+
+
+def tool_validate_dataset(args: dict[str, Any]) -> list["_TextContent"] | "_CallToolResult":
+    """Validate a ``cull-dataset`` export directory against the v1 contract."""
+    export_dir = str(args.get("export_dir") or "").strip()
+    if not export_dir:
+        return _error("export_dir is required")
+    import cull_dataset
+    report = cull_dataset.validate_export(
+        export_dir, check_hashes=bool(args.get("check_hashes", True)))
+    return _ok(report.to_dict())
 
 
 # ── Tool: cull_export_hf ───────────────────────────────────────────────────
@@ -1063,8 +1109,40 @@ TOOLS: dict[str, tuple[str, Any, dict[str, Any]]] = {
             "properties": {
                 "slug": {"type": "string"},
                 "out_dir": {"type": "string"},
+                **_export_option_properties(),
             },
             "required": ["slug", "out_dir"], "additionalProperties": False,
+        },
+    ),
+    "cull_export_dataset": (
+        "Export a job's KEPT samples with any export profile and all options. "
+        "The default profile 'cull-dataset' writes the v1 contract consumed by "
+        "the Bracket training orchestrator (cull-dataset.json + data/<id>.<ext> "
+        "+ final caption sidecars) into an EMPTY out_dir. Fails, naming item "
+        "ids, rather than exporting an item with no caption.",
+        tool_export_dataset,
+        {
+            "type": "object",
+            "properties": {
+                "slug": {"type": "string"},
+                "out_dir": {"type": "string"},
+                "profile": {"type": "string", "enum": _EXPORT_PROFILE_NAMES},
+                **_export_option_properties(),
+            },
+            "required": ["slug", "out_dir"], "additionalProperties": False,
+        },
+    ),
+    "cull_validate_dataset": (
+        "Validate a cull-dataset export directory against the v1 contract. "
+        "Returns ok plus every error/warning with the item id it concerns.",
+        tool_validate_dataset,
+        {
+            "type": "object",
+            "properties": {
+                "export_dir": {"type": "string"},
+                "check_hashes": {"type": "boolean"},
+            },
+            "required": ["export_dir"], "additionalProperties": False,
         },
     ),
     "cull_export_hf": (
@@ -1082,6 +1160,13 @@ TOOLS: dict[str, tuple[str, Any, dict[str, Any]]] = {
         },
     ),
 }
+
+
+# Dataset-preparation tools (caption profiles, re-captioning, edit pairs) live
+# in their own module and are merged into the one registry here.
+import mcp_dataset_tools  # noqa: E402
+
+TOOLS.update(mcp_dataset_tools.build_tools(_ok, _error))
 
 
 def list_tool_names() -> list[str]:
@@ -1112,12 +1197,15 @@ def _build_server() -> Any:
     """Construct and wire the MCP server. Only called when the SDK is present."""
     if _MCPServer is None:
         raise RuntimeError("mcp SDK not installed")
-    server = _MCPServer(SERVER_NAME)
-
     tools_defs = [
         _Tool(name=name, description=description, inputSchema=schema)
         for name, (description, _fn, schema) in TOOLS.items()
     ]
+    if not hasattr(_MCPServer, "list_tools"):
+        return _build_server_v2(tools_defs)
+
+    # MCP SDK 1.x: handlers are registered with decorators.
+    server = _MCPServer(SERVER_NAME)
 
     @server.list_tools()
     async def _list_tools() -> list[Any]:
@@ -1132,6 +1220,39 @@ def _build_server() -> Any:
         return result
 
     return server
+
+
+def as_call_tool_result(result: Any) -> Any:
+    """Wrap a tool's happy-path content list in a ``CallToolResult``.
+
+    SDK 2.x handlers must return the result object itself; an error envelope
+    from :func:`_error` already is one and passes through.
+    """
+    if isinstance(result, list):
+        return _CallToolResult(content=result)
+    return result
+
+
+def is_error_result(result: Any) -> bool:
+    """True for an error envelope, on either SDK (``isError`` became
+    ``is_error`` in 2.x)."""
+    if isinstance(result, list):
+        return False
+    return bool(getattr(result, "is_error", None) or getattr(result, "isError", None))
+
+
+def _build_server_v2(tools_defs: list[Any]) -> Any:
+    """MCP SDK 2.x: handlers are passed to the ``Server`` constructor."""
+    from mcp import types as _types  # type: ignore
+
+    async def _on_list_tools(_ctx: Any, _params: Any) -> Any:
+        return _types.ListToolsResult(tools=tools_defs)
+
+    async def _on_call_tool(_ctx: Any, params: Any) -> Any:
+        return as_call_tool_result(dispatch(params.name, params.arguments or {}))
+
+    return _MCPServer(
+        SERVER_NAME, on_list_tools=_on_list_tools, on_call_tool=_on_call_tool)
 
 
 async def _run_stdio() -> None:  # pragma: no cover - integration path

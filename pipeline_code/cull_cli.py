@@ -26,7 +26,12 @@ Subcommands::
     cull scrapers toggle --job SLUG --name NAME --enabled BOOL
     cull config show [--job SLUG] [--json]
     cull run
-    cull export <slug> --profile P --out DIR [--json]        # legacy profile export
+    cull export <slug> --profile P --out DIR [opts] [--json] # profile export (incl. cull-dataset)
+    cull export validate DIR [--no-hash] [--json]            # check a cull-dataset export
+    cull caption profiles [--kind K] [--json]                # per-model caption profiles
+    cull caption run --profile P [--job SLUG] [--dry-run]    # caption sorted items in place
+    cull pairs ingest --targets DIR --controls DIR [...]     # queue edit pairs
+    cull clips split --input FILE_OR_DIR --out DIR           # one clip per scene
     cull export kohya --job SLUG --out DIR [--json]          # convenience wrapper
     cull export hf --job SLUG --repo user/name [--json]      # HuggingFace push
 
@@ -329,7 +334,9 @@ def cmd_export(args: argparse.Namespace) -> int:
             code=EXIT_SUBPROCESS_FAIL, as_json=getattr(args, "json", False),
         )
     try:
-        summary = export_dataset(args.slug, args.profile, Path(args.out))
+        import export_options
+        opts = export_options.options_from_namespace(args)
+        summary = export_dataset(args.slug, args.profile, Path(args.out), **opts)
     except Exception as exc:  # surface a clean message, not a traceback
         return _emit_error_json(
             f"export failed: {exc}",
@@ -991,7 +998,9 @@ def cmd_export_kohya(args: argparse.Namespace) -> int:
             code=EXIT_SUBPROCESS_FAIL, as_json=as_json,
         )
     try:
-        summary = export_dataset(job.slug, "kohya", Path(args.out))
+        import export_options
+        opts = export_options.options_from_namespace(args)
+        summary = export_dataset(job.slug, "kohya", Path(args.out), **opts)
     except Exception as exc:
         return _emit_error_json(
             f"kohya export failed: {exc}",
@@ -1007,6 +1016,23 @@ def cmd_export_kohya(args: argparse.Namespace) -> int:
         suffix = f" ({count} sample(s))" if count is not None else ""
         print(f"Kohya export {job.slug!r} -> {args.out}{suffix}")
     return EXIT_OK
+
+
+def cmd_export_validate(args: argparse.Namespace) -> int:
+    """Validate a ``cull-dataset`` export directory against the v1 contract."""
+    as_json = getattr(args, "json", False)
+    import cull_dataset
+    report = cull_dataset.validate_export(args.dir, check_hashes=not args.no_hash)
+    if as_json:
+        _emit(report.to_dict(), as_json=True)
+    else:
+        for issue in report.issues:
+            print(f"{issue.severity.upper()} [{issue.code}] "
+                  f"{issue.item_id or '<manifest>'}: {issue.message}")
+        verdict = "valid" if report.ok else "INVALID"
+        print(f"{verdict}: {report.root} kind={report.kind} items={report.item_count} "
+              f"errors={len(report.errors)} warnings={len(report.warnings)}")
+    return EXIT_OK if report.ok else EXIT_SUBPROCESS_FAIL
 
 
 def cmd_export_hf(args: argparse.Namespace) -> int:
@@ -1068,6 +1094,22 @@ def _build_export_kohya_parser() -> argparse.ArgumentParser:
     p.add_argument("--job", default=None,
                    help="Job slug (default: active job).")
     p.add_argument("--out", required=True, help="Output directory.")
+    import export_options
+    export_options.add_cli_flags(p)
+    _add_json_flag(p)
+    return p
+
+
+def _build_export_validate_parser() -> argparse.ArgumentParser:
+    """Standalone parser for ``cull export validate …`` (see kohya sibling)."""
+    p = argparse.ArgumentParser(
+        prog="cull export validate",
+        description="Validate a cull-dataset export directory (v1 contract). "
+                    "Exits non-zero when any error is found.",
+    )
+    p.add_argument("dir", help="Export directory containing cull-dataset.json.")
+    p.add_argument("--no-hash", action="store_true",
+                   help="Skip re-hashing targets (structure is still checked).")
     _add_json_flag(p)
     return p
 
@@ -1269,8 +1311,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("slug", help="Job slug to export.")
     p_export.add_argument("--profile", required=True, help="Export profile name.")
     p_export.add_argument("--out", required=True, help="Output directory.")
+    import export_options
+    export_options.add_cli_flags(p_export)
     _add_json_flag(p_export)
     p_export.set_defaults(func=cmd_export)
+
+    # caption / pairs — dataset-preparation verbs live in their own module.
+    import cli_dataset_commands
+    cli_dataset_commands.register(sub)
 
     return parser
 
@@ -1301,6 +1349,9 @@ def _dispatch_export_subcommand(rest: list[str]) -> int | None:
     if head == "hf":
         args = _build_export_hf_parser().parse_args(tail)
         return cmd_export_hf(args)
+    if head == "validate":
+        args = _build_export_validate_parser().parse_args(tail)
+        return cmd_export_validate(args)
     return None
 
 
@@ -1311,7 +1362,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # own standalone parsers so they do not compete with the legacy
     # ``cull export <slug> --profile P --out D`` positional form.
     if argv_list and argv_list[0] == "export" and len(argv_list) >= 2 \
-            and argv_list[1] in ("kohya", "hf"):
+            and argv_list[1] in ("kohya", "hf", "validate"):
         try:
             rc = _dispatch_export_subcommand(argv_list[1:])
         except KeyboardInterrupt:  # pragma: no cover - interactive only
