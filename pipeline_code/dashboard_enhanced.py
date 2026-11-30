@@ -1331,12 +1331,10 @@ def api_vision_workers_toggle():
 # edited via the Job Settings tab — NOT here. This list is credentials, model
 # endpoints, vision-worker selection, throttle, storage roots, and global UX.
 SETTINGS_KEYS: list[str] = [
-    # Audio models: interpreter + local model paths (see audio_runtime.py)
-    "CULL_AUDIO_PYTHON",
-    "CULL_AUDIO_MODEL_MUSIC",
-    "CULL_AUDIO_MODEL_ASR",
-    "CULL_AUDIO_MODEL_SEPARATOR",
-    "CULL_AUDIO_MODEL_SPEAKER",
+    # NOTE: CULL_AUDIO_PYTHON and CULL_AUDIO_MODEL_* are deliberately NOT here.
+    # They name an interpreter cull executes and model folders whose bundled
+    # code is run, so letting the web settings API write them would be remote
+    # code execution. They are set by editing .env on the machine only.
     # Global UX / runtime
     "BLUR_NSFW_THUMBS",
     "PIPELINE_RECONCILE_SECONDS",

@@ -11,7 +11,7 @@
 # So audio models run in THIS separate environment, started as subprocesses by
 # pipeline_code/audio_runtime.py. Create it with:
 #
-#   python tools/setup_audio_env.py            # -> <data>/envs/audio
+#   python tools/setup_audio_env.py            # -> <repo>/.venv-audio
 #
 # or point cull at any compatible interpreter you already have (a ComfyUI or
 # Twill environment) with CULL_AUDIO_PYTHON=<path to python>, then run

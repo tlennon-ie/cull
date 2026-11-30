@@ -4,7 +4,7 @@ cull's main environment is deliberately small (CPU torch, current
 transformers). The local audio models need CUDA torch and transformers 4.57,
 so every model call is a SUBPROCESS in an "audio environment":
 
-  * the dedicated one cull creates (``<data>/envs/audio``, see
+  * the dedicated one cull creates (``<repo>/.venv-audio``, see
     ``requirements-audio.txt`` and ``tools/setup_audio_env.py``), or
   * any compatible interpreter the user names in ``CULL_AUDIO_PYTHON`` (for
     example a ComfyUI or Twill environment).
@@ -18,6 +18,11 @@ run with the Hugging Face hub switched offline and take local paths only.
     CULL_AUDIO_MODEL_ASR         speech recognition model folder (Qwen3-ASR)
     CULL_AUDIO_MODEL_SEPARATOR   vocal separation weights (Mel-Band RoFormer)
     CULL_AUDIO_MODEL_SPEAKER     speaker embedding model (wespeaker ONNX)
+
+These settings name code that cull will execute (an interpreter, and model
+folders whose bundled code is loaded), so they are read from the machine's
+environment / ``.env`` ONLY — never add them to the dashboard's web-editable
+settings — and must be absolute local paths (no network shares).
 
 One process handles one batch and then exits, which is what releases the GPU.
 A tool that needs the GPU first checks that enough memory is free and refuses
@@ -34,7 +39,6 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-import paths
 from pipeline_logging import get_logger
 
 load_dotenv()
@@ -52,6 +56,7 @@ TOOLS: tuple[str, ...] = (
     "env_check", "analyze", "transcribe", "music_caption", "separate", "speaker",
 )
 TOOLS_DIR: Path = Path(__file__).resolve().parent / "audio_tools"
+REPO_ROOT: Path = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT_S: int = 3600
 _RESULT_PREFIX: str = "CULL_AUDIO_RESULT "
 
@@ -64,12 +69,31 @@ class AudioRuntimeError(RuntimeError):
 
 
 def default_env_dir() -> Path:
-    """Where the dedicated audio environment lives: ``<data>/envs/audio``."""
-    return paths.base_dir() / "envs" / "audio"
+    """Where the dedicated audio environment lives: ``<repo>/.venv-audio``.
+
+    Beside the code, not under the data folder: ``PIPELINE_BASE_DIR`` may point
+    at a library on another drive, and a multi-GB Python environment does not
+    belong in (or move with) a dataset folder.
+    """
+    return REPO_ROOT / ".venv-audio"
 
 
 def _env_python(env_dir: Path) -> Path:
     return env_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _local_path(raw: str, setting: str) -> Path:
+    """``raw`` as a path, refusing anything that is not an absolute local path.
+
+    A relative path would depend on the working directory, and a network
+    share would let another machine supply the code that gets executed.
+    """
+    if raw.startswith(("\\\\", "//")):
+        raise AudioRuntimeError(f"{setting} must be a local path, not a network share")
+    path = Path(raw)
+    if not path.is_absolute():
+        raise AudioRuntimeError(f"{setting} must be an absolute path")
+    return path
 
 
 def python_path() -> Path | None:
@@ -80,7 +104,7 @@ def python_path() -> Path | None:
     """
     configured = os.environ.get(ENV_PYTHON, "").strip()
     if configured:
-        return Path(configured)
+        return _local_path(configured, ENV_PYTHON)
     candidate = _env_python(default_env_dir())
     return candidate if candidate.is_file() else None
 
@@ -88,7 +112,7 @@ def python_path() -> Path | None:
 def model_path(role: str) -> Path | None:
     """The configured local path for a model ``role`` (see :data:`MODEL_ENV`)."""
     raw = os.environ.get(MODEL_ENV[role], "").strip()
-    return Path(raw) if raw else None
+    return _local_path(raw, MODEL_ENV[role]) if raw else None
 
 
 def require_model(role: str) -> Path:
@@ -168,7 +192,10 @@ def run_tool(
 
 def describe() -> dict[str, Any]:
     """Current configuration (paths only) — safe to show a user."""
-    python = python_path()
+    try:
+        python = python_path()
+    except AudioRuntimeError:
+        python = None
     return {
         "python": str(python) if python else None,
         "python_source": ENV_PYTHON if os.environ.get(ENV_PYTHON, "").strip()

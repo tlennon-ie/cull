@@ -124,7 +124,8 @@ def test_unknown_tool_is_refused(fake_runtime) -> None:
         ar.run_tool("rm_rf", {})
 
 
-def test_without_any_environment_the_error_says_how_to_get_one() -> None:
+def test_without_any_environment_the_error_says_how_to_get_one(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(ar, "REPO_ROOT", tmp_path / "repo")
     assert ar.python_path() is None
     with pytest.raises(ar.AudioRuntimeError, match="setup_audio_env.py"):
         ar.run_tool("analyze", {"files": []})
@@ -138,7 +139,16 @@ def test_configured_interpreter_wins_and_missing_one_is_reported(monkeypatch, tm
         ar.run_tool("analyze", {"files": []})
 
 
-def test_dedicated_environment_is_used_when_present(tmp_path: Path) -> None:
+def test_dedicated_environment_lives_beside_the_code_not_in_the_data_folder(
+    monkeypatch, tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("PIPELINE_BASE_DIR", str(tmp_path / "elsewhere"))
+
+    assert ar.default_env_dir() == PIPELINE_CODE.parent / ".venv-audio"
+
+
+def test_dedicated_environment_is_used_when_present(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(ar, "REPO_ROOT", tmp_path / "repo")
     python = ar.default_env_dir() / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_bytes(b"")
@@ -523,3 +533,35 @@ def test_thresholds_are_adjustable_and_the_report_never_claims_verification() ->
     assert "not diarization" in report["caveat"]
     assert set(report["clip_similarity"]) == {"min", "p10", "median", "max"}
     assert json.dumps(report)
+
+
+# ── settings that name executable code are never web-editable ────────────────
+
+
+def test_audio_interpreter_and_model_paths_are_not_dashboard_settings() -> None:
+    """Writing these over the settings API would be remote code execution."""
+    import ast
+    source = (PIPELINE_CODE / "dashboard_enhanced.py").read_text(encoding="utf-8")
+    start = source.index("SETTINGS_KEYS: list[str] = [")
+    opening = source.index("= [", start) + 2
+    literal = source[opening:source.index("]", opening) + 1]
+    keys = ast.literal_eval(literal.strip())
+
+    assert not [key for key in keys if key.startswith("CULL_AUDIO_")]
+
+
+@pytest.mark.parametrize("raw", [r"\\evil\share\python.exe", "//evil/share/python",
+                                 "python", "envs/audio/python.exe"])
+def test_interpreter_must_be_an_absolute_local_path(monkeypatch, raw: str) -> None:
+    monkeypatch.setenv(ar.ENV_PYTHON, raw)
+
+    with pytest.raises(ar.AudioRuntimeError, match="local path|absolute path"):
+        ar.run_tool("analyze", {"files": []})
+    assert ar.describe()["python"] is None
+
+
+def test_model_path_must_be_an_absolute_local_path(monkeypatch) -> None:
+    monkeypatch.setenv("CULL_AUDIO_MODEL_MUSIC", r"\\evil\share\model")
+
+    with pytest.raises(ar.AudioRuntimeError, match="network share"):
+        ar.require_model("music")

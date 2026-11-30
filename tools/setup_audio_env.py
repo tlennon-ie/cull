@@ -1,6 +1,6 @@
 """Create (or update) cull's dedicated audio-model environment.
 
-    python tools/setup_audio_env.py            # create/update <data>/envs/audio
+    python tools/setup_audio_env.py            # create/update <repo>/.venv-audio
     python tools/setup_audio_env.py --check    # only report what is there
     python tools/setup_audio_env.py --dir D    # use another location
 
@@ -57,6 +57,13 @@ def create(env_dir: Path) -> None:
     _run([str(python), "-m", "pip", "install", "-r", str(REQUIREMENTS)])
 
 
+def _keep_out_of_git(env_dir: Path) -> None:
+    """Make the environment folder ignore itself (uv does this; venv does not)."""
+    marker = env_dir / ".gitignore"
+    if env_dir.is_dir() and not marker.exists():
+        marker.write_text("*" + os.linesep, encoding="utf-8")
+
+
 def report(env_dir: Path) -> int:
     """Print what the environment can run; exit code 0 only if it works."""
     os.environ[audio_runtime.ENV_PYTHON] = str(_env_python(env_dir))
@@ -69,7 +76,7 @@ def report(env_dir: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dir", type=Path, default=None,
-                        help="Environment folder (default: <data>/envs/audio).")
+                        help="Environment folder (default: <repo>/.venv-audio).")
     parser.add_argument("--check", action="store_true", help="Report only; install nothing.")
     parser.add_argument("--yes", action="store_true", help="Do not ask before downloading.")
     args = parser.parse_args(argv)
@@ -85,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         create(env_dir)
+        _keep_out_of_git(env_dir)
     except (subprocess.CalledProcessError, OSError) as exc:
         print(f"error: environment setup failed: {exc}", file=sys.stderr)
         return 1
