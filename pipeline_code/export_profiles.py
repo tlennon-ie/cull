@@ -870,9 +870,19 @@ def export_dataset(
     out_path = Path(out_dir).resolve()
     out_path.mkdir(parents=True, exist_ok=True)
 
-    samples = list(iter_samples(slug, categories=options.categories))
-
-    profile_summary = _WRITERS[profile](samples, out_path, options)
+    if profile == "cull-dataset" and options.kind in ("music", "speech"):
+        # Audio is not in the sorted tree: it is exported from the job's
+        # audio library (categories do not apply).
+        import cull_dataset_audio_export
+        samples = []
+        profile_summary = cull_dataset_audio_export.write_audio_export(
+            slug, out_path, kind=options.kind, caption_profile=options.caption_profile,
+            trigger_word=options.trigger_word, train_val_split=options.train_val_split,
+            allow_source_prompts=options.allow_source_prompts,
+        )
+    else:
+        samples = list(iter_samples(slug, categories=options.categories))
+        profile_summary = _WRITERS[profile](samples, out_path, options)
 
     summary: dict[str, Any] = {
         "slug": slug,

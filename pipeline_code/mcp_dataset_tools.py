@@ -63,7 +63,37 @@ def build_tools(ok: Envelope, error: Envelope) -> dict[str, tuple[str, Any, dict
             return error(f"reference ingest failed: {exc}")
         return ok(report)
 
+    def ingest_audio(args: dict[str, Any]) -> Any:
+        try:
+            report = dataset_ops.ingest_audio(
+                str(args.get("slug") or ""), str(args.get("input_dir") or ""),
+                source=str(args.get("source") or "local"),
+                role=str(args.get("role") or "music"),
+            )
+        except dataset_ops.DatasetOpError as exc:
+            return error(f"audio ingest failed: {exc}")
+        return ok(report)
+
     return {
+        "cull_ingest_audio": (
+            "Copy a folder of audio files into a job's audio library for music or "
+            "speech datasets. role=music: <stem>.txt is the description and "
+            "<stem>.lrc / <stem>.lyrics.txt the lyrics; role=speech: <stem>.txt is "
+            "the transcript. BPM, key, time signature and language are taken only "
+            "from <stem>.meta.json - nothing is inferred. Identical audio is "
+            "ingested once; the source folder is only read.",
+            ingest_audio,
+            {
+                "type": "object",
+                "properties": {
+                    "slug": {"type": "string"},
+                    "input_dir": {"type": "string"},
+                    "role": {"type": "string", "enum": ["music", "speech"]},
+                    "source": {"type": "string"},
+                },
+                "required": ["slug", "input_dir"], "additionalProperties": False,
+            },
+        ),
         "cull_ingest_reference_sets": (
             "Queue target videos with ordered references (image, video, audio; at "
             "most 12) for video_ref datasets. refs_dir holds one sub-folder per "

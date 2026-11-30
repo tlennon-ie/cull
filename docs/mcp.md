@@ -150,6 +150,7 @@ The MCP server never spawns the supervisor — the dashboard owns that subproces
 | `cull_recaption` | `slug`, `profile`, `dry_run?`, `limit?`, `include_unreviewed?`, `categories?` | `{captioned_count, captioned[], skipped{}, failed[]}` — captions sorted items in place via the job's local vision endpoint; never replaces human/reviewed captions. Run with `dry_run` first |
 | `cull_ingest_edit_pairs` | `slug`, `targets_dir`, `control_dirs[]` (control_1 first), `source?` | `{ingested_count, unmatched[], ambiguous[], skipped[], queue_dir}` — pairs by identical stem only |
 | `cull_ingest_reference_sets` | `slug`, `targets_dir`, `refs_dir` (one sub-folder per target stem; files in name order; `<x>.visual.mp4` = visual-only), `source?` | `{ingested[], unmatched[], skipped[], queue_dir}` — ordered references for `video_ref` datasets, max 12 per target |
+| `cull_ingest_audio` | `slug`, `input_dir`, `role?` (`music`\|`speech`), `source?` | `{ingested[], duplicates[], failed[], library_dir}` — audio library for `music` / `speech` exports; lyrics, BPM, key, language only from the user's sidecar files |
 | `cull_validate_dataset` | `export_dir`, `check_hashes?` (default true) | `{ok, kind, item_count, errors[], warnings[]}` for a `cull-dataset` v1 export |
 | `cull_export_hf` | `slug`, `repo` (namespace/name), `private?` (default true) | `{uploaded, repo, url}` — requires `HF_TOKEN` in the environment |
 

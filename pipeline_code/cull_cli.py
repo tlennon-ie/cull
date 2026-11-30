@@ -33,6 +33,7 @@ Subcommands::
     cull pairs ingest --targets DIR --controls DIR [...]     # queue edit pairs
     cull clips split --input FILE_OR_DIR --out DIR           # one clip per scene
     cull refs ingest --targets DIR --refs DIR                # queue videos + references
+    cull audio ingest --input DIR [--role music|speech]      # audio library (music/speech)
     cull export kohya --job SLUG --out DIR [--json]          # convenience wrapper
     cull export hf --job SLUG --repo user/name [--json]      # HuggingFace push
 

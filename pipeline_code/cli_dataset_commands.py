@@ -12,6 +12,8 @@ command groups to its sub-parser. The work lives in :mod:`dataset_ops`.
     cull clips split --input FILE_OR_DIR --out DIR [--threshold T]
                      [--min-seconds S] [--json]
     cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]
+    cull audio ingest --input DIR [--role music|speech] [--job SLUG]
+                      [--source NAME] [--json]
 """
 from __future__ import annotations
 
@@ -158,6 +160,28 @@ def cmd_refs_ingest(args: argparse.Namespace) -> int:
     return cli.EXIT_OK
 
 
+# ── audio ────────────────────────────────────────────────────────────────────
+
+
+def cmd_audio_ingest(args: argparse.Namespace) -> int:
+    cli = _cli()
+    job, code = cli._job_or_error(args.job, as_json=args.json)
+    if job is None:
+        return code
+    try:
+        report = dataset_ops.ingest_audio(
+            job.slug, args.input, source=args.source, role=args.role)
+    except dataset_ops.DatasetOpError as exc:
+        return _fail(args, f"audio ingest failed: {exc}")
+    if args.json:
+        cli._emit({"ok": not report["failed"], **report}, as_json=True)
+    else:
+        print(f"ingested {report['ingested_count']} {report['role']} file(s) -> "
+              f"{report['library_dir']}; duplicates={report['duplicate_count']} "
+              f"failed={len(report['failed'])}")
+    return cli.EXIT_SUBPROCESS_FAIL if report["failed"] else cli.EXIT_OK
+
+
 # ── registration ─────────────────────────────────────────────────────────────
 
 
@@ -236,6 +260,19 @@ def register(sub: Any) -> None:
     cli._add_json_flag(p_refs)
     p_refs.set_defaults(func=cmd_refs_ingest)
 
+    _audio, audio_sub = _group(sub, "audio", "Audio library for music and speech datasets.")
+    p_audio = audio_sub.add_parser(
+        "ingest", help="Copy a folder of audio into the job's audio library. Lyrics, "
+                       "BPM, key and language come only from sidecar files you supply.")
+    p_audio.add_argument("--input", required=True, help="Folder of audio files.")
+    p_audio.add_argument("--role", choices=("music", "speech"), default="music",
+                         help="music: <stem>.txt is the description; "
+                              "speech: <stem>.txt is the transcript.")
+    p_audio.add_argument("--job", default=None, help="Job slug (default: active job).")
+    p_audio.add_argument("--source", default="local", help="Library source name.")
+    cli._add_json_flag(p_audio)
+    p_audio.set_defaults(func=cmd_audio_ingest)
+
 
 __all__ = ["register", "cmd_caption_profiles", "cmd_caption_run", "cmd_pairs_ingest",
-           "cmd_clips_split", "cmd_refs_ingest"]
+           "cmd_clips_split", "cmd_refs_ingest", "cmd_audio_ingest"]

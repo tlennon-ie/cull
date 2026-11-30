@@ -186,8 +186,9 @@ renders every trainer config. Rules an agent must know:
   auto-captioning on) and export again.
 - `--trigger-word` is written into every sidecar; the trainer must NOT add it
   again.
-- `--kind image`, `--kind image_edit`, `--kind video` and `--kind video_ref`
-  are implemented; `music` and `speech` fail with "not implemented". `image_edit` exports the job's edit pairs only
+- Every kind is implemented: `image`, `image_edit`, `video`, `video_ref`
+  (from the sorted library) and `music`, `speech` (from the job's audio
+  library, see `cull audio ingest`; `--categories` does not apply to audio). `image_edit` exports the job's edit pairs only
   (target = edited result, `control_1/<id>` = source, caption = instruction);
   `image` never exports a pair target.
 - `--caption-profile` picks the model family (`cull caption profiles`). It
@@ -264,6 +265,43 @@ captions each clip from six timestamped frames spread across it, tells the
 model to describe only what those frames show, and records the timestamps in
 `<stem>.caption.json`. During classification a clip is judged on a contact
 sheet of `VIDEO_CLASSIFY_FRAMES` frames (default 4), not a single frame.
+
+#### `cull audio ingest --input DIR [--role music|speech] [--job SLUG] [--source NAME] [--json]`
+
+Copies a folder of audio (`.wav .flac .mp3 .m4a .ogg .opus .aac`, not
+recursive) into the job's audio library `data/audio/<slug>/<source>/`. Audio
+is not classified by the vision pipeline. Identical audio is ingested once;
+video files are never touched; the source folder is only read.
+
+cull never invents anything about a track. It reads only these files beside
+each audio file:
+
+| File | Meaning |
+|---|---|
+| `<stem>.txt` | `music`: the description / style text. `speech`: the exact transcript |
+| `<stem>.lrc` or `<stem>.lyrics.txt` | lyrics (`.lrc` timestamps are stripped; `[Verse]` lines kept) |
+| `<stem>.meta.json` | `{"bpm": 92, "keyscale": "C major", "timesignature": "4/4", "language": "en", "instrumental": true}` — any subset |
+
+Then export:
+
+```
+cull export <slug> --profile cull-dataset --kind music  --caption-profile ace_step_15 --out DIR
+cull export <slug> --profile cull-dataset --kind music  --caption-profile yue2        --out DIR
+cull export <slug> --profile cull-dataset --kind speech --out DIR
+```
+
+- Targets are `.wav`/`.flac`; other formats are decoded to FLAC in the export
+  (needs `ffmpeg`). Duration, sample rate and channels are measured
+  (`ffprobe`); BPM / key / language appear only if the user supplied them.
+- ACE-Step: missing BPM or lyrics are WARNINGS (the trainer would assume 120
+  BPM), never filled in. Set `"instrumental": true` when nothing is sung.
+- Speech: one line, exactly the words spoken, never a trigger word. An ASR
+  transcript must be reviewed by a person before it can be exported.
+- Not built yet: captioning or tagging audio with a model, ASR, BPM/key
+  analysis, segmentation, single-speaker checks, and a review UI. Bracket has
+  no TTS trainer, so a `speech` export is `unproven` by definition.
+- Quality checks (silent, mostly silent, peaks at full scale) are measured at
+  ingest and surface as export warnings; no track is dropped silently.
 
 #### `cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]`
 

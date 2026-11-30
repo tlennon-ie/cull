@@ -212,7 +212,10 @@ def _reference_sources(folder: Path) -> list[Any]:
     named ``<name>.visual.<ext>`` is a visual-only reference."""
     import reference_sets
 
-    files = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name)
+    # Symlinks are never followed: a link could pull an arbitrary file into
+    # the dataset. check_sources rejects any that are passed explicitly.
+    files = sorted((p for p in folder.iterdir() if p.is_file() and not p.is_symlink()),
+                   key=lambda p: p.name)
     return [
         reference_sets.ReferenceSource(
             path=p, visual_only=p.stem.lower().endswith(_VISUAL_ONLY_MARK))
@@ -265,8 +268,10 @@ def ingest_reference_sets(
     dest = paths.queue_dir(job.slug) / source
     dest.mkdir(parents=True, exist_ok=True)
     targets = {p.stem: p for p in sorted(targets_root.iterdir())
-               if p.is_file() and p.suffix.lower() in _REF_TARGET_SUFFIXES}
-    folders = {p.name: p for p in sorted(refs_root.iterdir()) if p.is_dir()}
+               if p.is_file() and not p.is_symlink()
+               and p.suffix.lower() in _REF_TARGET_SUFFIXES}
+    folders = {p.name: p for p in sorted(refs_root.iterdir())
+               if p.is_dir() and not p.is_symlink()}
     report: dict[str, list[Any]] = {"ingested": [], "unmatched": [], "skipped": []}
     for stem in sorted(set(targets) | set(folders)):
         if stem not in targets or stem not in folders:
@@ -287,6 +292,28 @@ def ingest_reference_sets(
         "slug": job.slug, "source": source, "queue_dir": str(dest),
         **{f"{key}_count": len(value) for key, value in report.items()}, **report,
     }
+
+
+# ── Audio: ingest music / speech into the audio library ──────────────────────
+
+
+def ingest_audio(
+    slug: str, src_dir: str | Path, *, source: str = "local", role: str = "music",
+) -> dict[str, Any]:
+    """Copy a folder of audio files into ``slug``'s audio library.
+
+    ``role`` is ``music`` (``<stem>.txt`` = description, ``.lrc`` /
+    ``.lyrics.txt`` = lyrics) or ``speech`` (``<stem>.txt`` = transcript).
+    BPM, key, time signature and language come only from ``<stem>.meta.json``.
+    Identical audio is ingested once; sources are only read.
+    """
+    import audio_library
+
+    job = _require_job(slug)
+    try:
+        return audio_library.ingest_folder(job.slug, src_dir, source=source, role=role)
+    except audio_library.AudioLibraryError as exc:
+        raise DatasetOpError(str(exc)) from None
 
 
 # ── Video: scene split into a derived folder ─────────────────────────────────
@@ -316,7 +343,8 @@ def split_scenes(
         raise DatasetOpError("out_dir must be outside the pipeline's queue/sorted trees")
     if src.is_dir():
         files = sorted(p for p in src.iterdir()
-                       if p.is_file() and p.suffix.lower() in _VIDEO_SUFFIXES)
+                       if p.is_file() and not p.is_symlink()
+                       and p.suffix.lower() in _VIDEO_SUFFIXES)
     elif src.is_file():
         files = [src]
     else:
@@ -340,5 +368,5 @@ def split_scenes(
 __all__ = [
     "DatasetOpError", "DEFAULT_PAIR_SOURCE", "list_caption_profiles",
     "recaption_job", "ingest_edit_pairs", "pair_info", "pair_manually", "split_scenes",
-    "DEFAULT_REFS_SOURCE", "ingest_reference_sets",
+    "DEFAULT_REFS_SOURCE", "ingest_reference_sets", "ingest_audio",
 ]

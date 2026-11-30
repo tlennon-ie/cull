@@ -269,7 +269,6 @@ def test_non_empty_out_dir_is_refused(sorted_root: Path, tmp_path: Path) -> None
 @pytest.mark.parametrize(
     ("opts", "match"),
     [
-        ({"kind": "music"}, "not implemented"),
         ({"kind": "bogus"}, "kind must be one of"),
         ({"caption_profile": "Bad Profile"}, "caption_profile"),
     ],

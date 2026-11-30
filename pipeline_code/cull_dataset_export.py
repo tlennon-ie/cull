@@ -57,7 +57,10 @@ SOURCE_PROMPT: str = "source_prompt"
 EDIT_KIND: str = "image_edit"
 VIDEO_KIND: str = "video"
 VIDEO_REF_KIND: str = "video_ref"
-SUPPORTED_KINDS: tuple[str, ...] = ("image", EDIT_KIND, VIDEO_KIND, VIDEO_REF_KIND)
+# music / speech are written from the audio library, not from sorted samples
+# (see cull_dataset_audio_export; export_profiles dispatches them).
+AUDIO_KINDS: tuple[str, ...] = ("music", "speech")
+SUPPORTED_KINDS: tuple[str, ...] = ("image", EDIT_KIND, VIDEO_KIND, VIDEO_REF_KIND, *AUDIO_KINDS)
 
 _ID_STRIP_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _FALLBACK_ID: str = "item"
@@ -369,6 +372,10 @@ def write_export(
     kind = kind or DEFAULT_KIND
     trigger = " ".join((trigger_word or "").split())
     check_request(out_dir, kind)
+    if kind in AUDIO_KINDS:
+        raise cd.DatasetContractError(
+            f"kind {kind!r} is exported from the audio library; call "
+            "export_profiles.export_dataset, which routes it there")
     profile = resolve_profile(kind, caption_profile)
     caption_profile = profile.id
 
