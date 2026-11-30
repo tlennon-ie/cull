@@ -158,6 +158,9 @@ The MCP server never spawns the supervisor — the dashboard owns that subproces
 | `cull_audio_transcribe` | `slug`, `language?`, `redo?` | `{transcribed, proposed, failed[], method}` — speech transcript proposals. GPU; ask first |
 | `cull_audio_speakers` | `slug` | clips whose voice may differ or change. Not diarization; an unflagged clip is NOT verified single-speaker |
 | `cull_audio_review` | `slug`, `role?` | `{track_count, open_count, tracks[]}` — values, their sources and open proposals. Accepting / rejecting is the user's decision (dashboard or CLI); no tool does it |
+| `cull_report_dataset` | `export_dir`, `clip_rule?` | `{kind, item_count, splits, frames{}, video{}, audio{}, captions{}}` — read-only sizes, aspect ratios, clip and caption lengths. Never judges item count |
+| `cull_split_audio` | `input`, `out_dir`, `noise_db?`, `min_silence_s?`, `min_seconds?`, `max_seconds?`, `pad_s?` | `{segment_count, hard_cut_count, segments[], failed[]}` — silence splitter, no model; `out_dir` outside cull's data folders |
+| `cull_split_scenes` | `input`, `out_dir`, `threshold?`, `min_seconds?` | `{clip_count, clips[], failed[]}` — one clip per scene, audio kept in sync |
 | `cull_validate_dataset` | `export_dir`, `check_hashes?` (default true) | `{ok, kind, item_count, errors[], warnings[]}` for a `cull-dataset` v1 export |
 | `cull_export_hf` | `slug`, `repo` (namespace/name), `private?` (default true) | `{uploaded, repo, url}` — requires `HF_TOKEN` in the environment |
 

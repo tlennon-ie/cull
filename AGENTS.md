@@ -217,6 +217,18 @@ renders every trainer config. Rules an agent must know:
   run has saved an adapter from it. Never report a model as supported because
   a profile for it exists.
 
+#### `cull export report DIR [--clip-rule R] [--json]`
+
+Read-only size / shape report of a `cull-dataset` export: items per split,
+resolutions and aspect ratios, clip lengths (and how many are off the
+`--clip-rule` frame grid), audio durations and sample rates, caption token
+estimates against the profile limit. It never judges whether the item count
+is enough - no trainer minimum is verified. Logic: `dataset_report.py`. The
+dashboard shows it after a `cull-dataset` export; its Export tab also has
+**Prepare a dataset** (re-caption with a profile, add edit pairs, add
+reference sets) and the Audio tab has **Add and analyse audio**; those
+endpoints live in [`dataset_tools_api.py`](pipeline_code/dataset_tools_api.py).
+
 #### `cull export validate DIR [--no-hash] [--json]`
 
 Checks any `cull-dataset` export against the v1 contract (paths, ids,

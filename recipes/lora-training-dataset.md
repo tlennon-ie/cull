@@ -153,6 +153,76 @@ Pairs are matched by identical file stem only; anything unmatched or
 ambiguous is reported and skipped. A model-drafted instruction must be
 reviewed by a person before it can be exported.
 
+### Video datasets (`--kind video`)
+
+Start the job from a `video_*` preset (`cull presets list`) so scrapers and
+the queue handle video.
+
+```bash
+cull clips split --input /path/long_videos --out /path/scenes --json   # optional: one clip per scene
+# import /path/scenes as a local folder, run the pipeline, then:
+cull export <slug> --profile cull-dataset --out /path/to/export --kind video \
+    --caption-profile <profile> --clip-rule minimax_h3 --min-frames 39 --json
+```
+
+Clips are measured with ffprobe and trimmed down to the model's frame grid
+(never padded or time-stretched); clips that are too short are refused with
+the reason. `--clip-rule` defaults to the caption profile's rule.
+
+### Video with references (`--kind video_ref`)
+
+```bash
+cull refs ingest --job <slug> --targets /path/targets --refs /path/refs --json
+# /path/refs/<target stem>/ holds that target's references in name order (max 12)
+cull export <slug> --profile cull-dataset --out /path/to/export --kind video_ref --json
+```
+
+### Music (`--kind music`) and speech (`--kind speech`)
+
+Audio does not use a preset or the vision queue; it lives in the job's audio
+library.
+
+```bash
+cull audio split --input /path/recordings --out /path/segments --json   # optional, speech
+cull audio ingest --job <slug> --input /path/audio --role music|speech --json
+cull audio env-check --json
+cull audio analyze --job <slug> --json            # BPM / key proposals (no GPU)
+cull audio caption --job <slug> --json            # music description + tags (GPU: ask first)
+cull audio lyrics --job <slug> --engine qwen --json
+cull audio transcribe --job <slug> --json         # speech (GPU: ask first)
+cull audio speakers --job <slug> --json           # flags other voices; verifies nothing
+cull export <slug> --profile cull-dataset --out /path/to/export --kind music \
+    --caption-profile ace_step --json
+```
+
+Everything a model or analysis produces is a proposal. The user accepts,
+edits or rejects each one in the dashboard (job -> Audio) or with
+`cull audio accept|reject`; only accepted values are exported. Do not accept
+on the user's behalf. Lyric proposals are drafts (about 41% word error rate
+on real songs) and section tags are never added automatically.
+
+## 10. Read the export report
+
+```bash
+cull export report /path/to/export --clip-rule minimax_h3 --json
+```
+
+Items per split, resolutions and aspect ratios, clip lengths against the
+frame grid, audio durations, and caption token estimates against the
+profile's limit. It does not judge whether the item count is enough: cull has
+no verified minimum for any trainer.
+
+## Presets by dataset type
+
+| Kind | Preset |
+|---|---|
+| `image`, `image_edit` | any image preset (`default`, `photoreal_portrait`, ...) |
+| `video`, `video_ref` | a `video_*` preset |
+| `music`, `speech` | none - audio bypasses classification |
+
+Every kind is `unproven` until a real training run saves an adapter from a
+cull export.
+
 ## Success criteria
 
 - Exit 0 from `cull export` and from `cull export validate`.
