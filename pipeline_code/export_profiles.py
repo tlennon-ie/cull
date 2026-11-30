@@ -17,6 +17,18 @@ This module turns that KEPT set into the layouts trainers actually consume:
                      ``video_bucketing`` (``"duration"`` / ``"fps"`` /
                      ``"resolution"``) clips are grouped into per-bucket subdirs
                      probed from their container metadata.
+  * ``cull-dataset`` — the ``cull-dataset`` v1 contract consumed by the Bracket
+                     training orchestrator: ``cull-dataset.json`` manifest +
+                     ``data/<id>.<ext>`` + final ``data/<id>.txt`` sidecars
+                     (see :mod:`cull_dataset`). Options: ``kind``,
+                     ``caption_profile`` (a :mod:`caption_profiles` id),
+                     ``trigger_word``, ``train_val_split``, ``categories``,
+                     ``allow_source_prompts``; for ``kind="video"`` also
+                     ``clip_rule`` / ``max_frames`` / ``min_frames`` (clips
+                     are measured and conformed to the model's frame grid,
+                     audio muxed). Fails loudly instead of
+                     exporting an item without a caption, or one whose caption
+                     is a scraped generation prompt.
 
 Samples are media files — images (:data:`IMAGE_EXT`) and video clips
 (:data:`VIDEO_EXT`). Every profile copies source bytes verbatim, so the image
@@ -85,7 +97,9 @@ MEDIA_EXT: tuple[str, ...] = IMAGE_EXT + VIDEO_EXT
 
 VISION_SUFFIX: str = ".vision.json"
 
-PROFILES: tuple[str, ...] = ("kohya", "webdataset", "folders", "clip_caption")
+PROFILES: tuple[str, ...] = (
+    "kohya", "webdataset", "folders", "clip_caption", "cull-dataset",
+)
 
 # Video-bucketing modes for the clip_caption profile.
 VIDEO_BUCKET_MODES: tuple[str, ...] = ("duration", "fps", "resolution")
@@ -673,11 +687,38 @@ def _export_clip_caption(
     return summary
 
 
+def _export_cull_dataset(
+    samples: list[Sample],
+    out_dir: Path,
+    opts: "_Options",
+) -> dict[str, Any]:
+    """``cull-dataset`` v1 contract export (manifest + ``data/`` + sidecars).
+
+    The layout and rules live in :mod:`cull_dataset`; the writer is imported
+    lazily so the four classic profiles never depend on it.
+    """
+    import cull_dataset_export
+
+    return cull_dataset_export.write_export(
+        samples,
+        out_dir,
+        kind=opts.kind,
+        caption_profile=opts.caption_profile,
+        trigger_word=opts.trigger_word,
+        train_val_split=opts.train_val_split,
+        allow_source_prompts=opts.allow_source_prompts,
+        clip_rule=opts.clip_rule,
+        max_frames=opts.max_frames,
+        min_frames=opts.min_frames,
+    )
+
+
 _WRITERS = {
     "kohya": _export_kohya,
     "webdataset": _export_webdataset,
     "folders": _export_folders,
     "clip_caption": _export_clip_caption,
+    "cull-dataset": _export_cull_dataset,
 }
 
 
@@ -696,6 +737,30 @@ class _Options:
     concept: str | None
     max_samples_per_shard: int | None
     video_bucketing: str | None
+    kind: str | None = None
+    caption_profile: str | None = None
+    allow_source_prompts: bool = False
+    clip_rule: str | None = None
+    max_frames: int | None = None
+    min_frames: int | None = None
+
+
+def _clean_str(value: Any) -> str | None:
+    """Strip an optional string option; blank / ``None`` -> ``None``."""
+    if value is None:
+        return None
+    return str(value).strip() or None
+
+
+def _positive_int_option(opts: dict[str, Any], name: str) -> int | None:
+    """An optional strictly positive integer option."""
+    raw = opts.get(name)
+    if raw is None:
+        return None
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"{name} must be > 0")
+    return value
 
 
 def _parse_options(opts: dict[str, Any]) -> _Options:
@@ -750,6 +815,12 @@ def _parse_options(opts: dict[str, Any]) -> _Options:
         concept=concept,
         max_samples_per_shard=max_samples_per_shard,
         video_bucketing=video_bucketing,
+        kind=_clean_str(opts.get("kind")),
+        caption_profile=_clean_str(opts.get("caption_profile")),
+        allow_source_prompts=bool(opts.get("allow_source_prompts", False)),
+        clip_rule=_clean_str(opts.get("clip_rule")),
+        max_frames=_positive_int_option(opts, "max_frames"),
+        min_frames=_positive_int_option(opts, "min_frames"),
     )
 
 
@@ -774,7 +845,8 @@ def export_dataset(
             ``categories``, ``trigger_word``, ``train_val_split``,
             ``resolution_bucketing``, ``repeats``, ``concept``,
             ``max_samples_per_shard``, ``video_bucketing`` (``"duration"`` /
-            ``"fps"`` / ``"resolution"``, used by ``clip_caption``).
+            ``"fps"`` / ``"resolution"``, used by ``clip_caption``), ``kind`` /
+            ``caption_profile`` (used by ``cull-dataset``).
 
     Returns:
         A summary dict: ``slug``, ``profile``, ``out_dir``, ``sample_count``,
