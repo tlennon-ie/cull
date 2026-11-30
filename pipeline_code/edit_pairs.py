@@ -592,13 +592,15 @@ def match_names(
 
 
 def list_images(folder: Path) -> tuple[Path, ...]:
-    """Image files directly inside ``folder`` (not recursive, hidden skipped)."""
+    """Image files directly inside ``folder`` (not recursive; hidden files and
+    symlinks skipped - a link could pull a file from outside the folder into
+    the dataset)."""
     if not folder.is_dir():
         raise EditPairError(f"not a directory: {folder}")
     return tuple(sorted(
         (
             p for p in folder.iterdir()
-            if p.is_file() and not p.name.startswith(".")
+            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
             and p.suffix.lower() in IMAGE_SUFFIXES
         ),
         key=lambda p: p.name,

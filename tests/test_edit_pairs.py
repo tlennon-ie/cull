@@ -532,3 +532,20 @@ def test_failed_ingest_of_one_pair_leaves_no_partial_files(tmp_path: Path) -> No
     assert [s.stem for s in report.skipped] == ["b"]
     assert "not a readable image" in report.skipped[0].reason
     assert not list(dest.glob("b.*"))
+
+
+def test_symlinked_images_are_not_listed_for_ingest(tmp_path: Path) -> None:
+    """A link in a user folder must not pull an outside file into the dataset."""
+    import os
+    folder = tmp_path / "after"
+    folder.mkdir()
+    Image.new("RGB", (16, 16), "red").save(folder / "real.png")
+    outside = tmp_path / "elsewhere" / "private.png"
+    outside.parent.mkdir()
+    Image.new("RGB", (16, 16), "blue").save(outside)
+    try:
+        os.symlink(outside, folder / "link.png")
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+
+    assert [p.name for p in ep.list_images(folder)] == ["real.png"]

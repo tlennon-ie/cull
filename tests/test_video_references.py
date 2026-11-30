@@ -428,3 +428,43 @@ def test_plain_video_export_still_includes_clips_that_have_references(
 
     (item,) = cd.load_manifest(tmp_path / "out")["items"]
     assert item["references"] == [] and not (tmp_path / "out" / "refs").exists()
+
+
+# ── symlinks are never followed ──────────────────────────────────────────────
+
+
+def _symlink_or_skip(target: Path, link: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this platform")
+
+
+def test_symlinked_reference_source_is_refused(tmp_path: Path) -> None:
+    target = _fake_video(tmp_path / "lib" / "clip.mp4")
+    secret = _png(tmp_path / "elsewhere" / "private.png")
+    _symlink_or_skip(secret, tmp_path / "user" / "link.png")
+
+    with pytest.raises(rs.ReferenceSetError, match="symlink"):
+        rs.write_refs(target, [rs.ReferenceSource(tmp_path / "user" / "link.png")])
+
+    assert rs.companions_for(target.parent, "clip") == ()
+
+
+def test_ingest_ignores_symlinked_references_and_targets(ops, tmp_path: Path) -> None:
+    import paths
+    targets, refs = tmp_path / "targets", tmp_path / "refs"
+    _fake_video(targets / "a.mp4")
+    _png(refs / "a" / "01_real.png")
+    secret = _png(tmp_path / "elsewhere" / "private.png")
+    _symlink_or_skip(secret, refs / "a" / "02_link.png")
+    _symlink_or_skip(_fake_video(tmp_path / "elsewhere" / "private.mp4"), targets / "b.mp4")
+    (refs / "b").mkdir()
+    _png(refs / "b" / "x.png")
+
+    report = ops.ingest_reference_sets(SLUG, targets, refs)
+
+    assert report["ingested"] == [{"stem": "a", "references": 1}]
+    assert [u["stem"] for u in report["unmatched"]] == ["b"]
+    assert not (paths.queue_dir(SLUG) / "video_refs" / "b.mp4").exists()

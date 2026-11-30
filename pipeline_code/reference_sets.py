@@ -226,6 +226,9 @@ def check_sources(target_source: Path, sources: Sequence[ReferenceSource]) -> No
     for index, source in enumerate(sources, start=1):
         if not source.path.is_file():
             raise ReferenceSetError(f"reference {index} not found: {source.path.name}")
+        if source.path.is_symlink():
+            raise ReferenceSetError(
+                f"reference {index} is a symlink; references must be real files")
         if reference_type(source.path) != "video" and source.visual_only:
             raise ReferenceSetError(f"reference {index}: only a video can be visual_only")
         if source.path.resolve() == target_source.resolve():
