@@ -36,8 +36,10 @@ librosa
 soundfile
 numpy
 
-# Speaker embeddings (wespeaker ONNX export).
+# Speaker embeddings: wespeaker ONNX export (onnxruntime), or a speechbrain
+# ECAPA-TDNN checkpoint (speechbrain).
 onnxruntime
+speechbrain
 
 # Mel-Band RoFormer vocal separation — the model class only; the weights are
 # a local .safetensors file you point cull at.

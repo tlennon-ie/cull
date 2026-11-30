@@ -18,8 +18,9 @@ threshold. That is all this does:
   * It is not diarization. Two people talking over each other still yield
     one embedding per window, so overlapping voices can be missed.
   * A clip that is not flagged is NOT verified single-speaker.
-  * The default thresholds are starting points, not calibrated values; the
-    report includes the distribution so they can be set from real samples.
+  * The default thresholds were set from ONE real recording set (see
+    :data:`CALIBRATION`); another voice, microphone or embedding model can
+    shift the scale, so the report includes the distribution for re-tuning.
 """
 from __future__ import annotations
 
@@ -28,9 +29,24 @@ from typing import Any
 
 import numpy as np
 
-# Uncalibrated starting points; tune on real clips of the target voice.
-DEFAULT_CLIP_THRESHOLD: float = 0.45
-DEFAULT_WINDOW_THRESHOLD: float = 0.30
+# Set from real audio on 2026-11-30 with the wespeaker ResNet34-LM embedder:
+# 30 audiobook chapters by one narrator (649 min, 4307 ten-second clips).
+#   * clip -> narrator reference: narrator clips 0.785..0.963 (1st pct 0.851);
+#     three unrelated singers 0.03..0.24. At 0.75 no narrator clip was flagged
+#     and every singer clip was.
+#   * lowest pairwise cosine inside a 10 s clip: narrator 1st pct 0.243; with
+#     an unrelated voice spliced in, median -0.04. At 0.15, 0.19% of narrator
+#     clips were flagged and 0.46% of spliced clips were missed.
+#   * LIMIT: a similar-sounding synthetic narration voice scored 0.44..0.83
+#     against the narrator, so 42% of its clips pass at 0.75. A close voice
+#     (a clone, a sibling) can be missed.
+DEFAULT_CLIP_THRESHOLD: float = 0.75
+DEFAULT_WINDOW_THRESHOLD: float = 0.15
+CALIBRATION: str = (
+    "Defaults calibrated on one narrator (30 chapters, 649 min) with the wespeaker "
+    "ResNet34-LM embedder: unrelated voices separate cleanly, but a similar-sounding voice "
+    "can pass. Re-tune for another embedder or recording setup."
+)
 # Quiet windows carry no voice; their embeddings are noise.
 MIN_WINDOW_RMS: float = 0.005
 NOT_VERIFIED: str = (
@@ -112,13 +128,14 @@ def summarize(scores: list[ClipScore], *, clip_threshold: float, window_threshol
         "clip_similarity": spread_of(similarities),
         "window_spread": spread_of(spreads),
         "thresholds": {"clip": clip_threshold, "window": window_threshold,
-                       "calibrated": False},
+                       "calibration": CALIBRATION},
         "scores": [s.to_dict() for s in scores],
         "caveat": NOT_VERIFIED,
     }
 
 
 __all__ = [
-    "DEFAULT_CLIP_THRESHOLD", "DEFAULT_WINDOW_THRESHOLD", "NOT_VERIFIED", "ClipScore",
+    "DEFAULT_CLIP_THRESHOLD", "DEFAULT_WINDOW_THRESHOLD", "CALIBRATION", "NOT_VERIFIED",
+    "ClipScore",
     "score_clips", "summarize",
 ]

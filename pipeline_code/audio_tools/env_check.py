@@ -10,7 +10,8 @@ import importlib
 import sys
 
 PACKAGES = ("torch", "torchaudio", "transformers", "librosa", "soundfile", "numpy",
-            "onnxruntime", "qwen_asr", "bs_roformer", "accelerate", "safetensors")
+            "onnxruntime", "qwen_asr", "bs_roformer", "accelerate", "safetensors",
+            "speechbrain")
 NEEDS = {
     "analyze": ("librosa", "numpy"),
     "transcribe": ("torch", "transformers", "qwen_asr", "librosa"),

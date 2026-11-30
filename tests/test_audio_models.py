@@ -528,7 +528,8 @@ def test_thresholds_are_adjustable_and_the_report_never_claims_verification() ->
     report = sp.summarize(strict, clip_threshold=0.99, window_threshold=0.3)
 
     assert sum(s.flagged for s in strict) == 4 and sum(s.flagged for s in loose) == 0
-    assert report["thresholds"]["calibrated"] is False
+    assert "one narrator" in report["thresholds"]["calibration"]
+    assert "similar-sounding voice" in report["thresholds"]["calibration"]
     assert "NOT verified single-speaker" in report["caveat"]
     assert "not diarization" in report["caveat"]
     assert set(report["clip_similarity"]) == {"min", "p10", "median", "max"}
