@@ -347,15 +347,21 @@ class BaseVisionWorker(ABC):
         if not is_video:
             return processing_path.read_bytes()
 
-        # Video lane: extract one representative frame and classify its bytes.
+        # Video lane: classify several frames spread across the clip, tiled
+        # into one contact sheet, so a clip is never judged (or captioned) on
+        # a single, possibly transitional, frame.
         frames: list[Path] = []
         try:
-            frames = video_frames.extract_keyframes(processing_path, max_frames=1)
+            frames = video_frames.extract_keyframes(
+                processing_path, max_frames=self._video_classify_frames())
             if not frames:
                 logger.info("no frame extracted from clip %s; skipping",
                             ctx.image_path.name)
                 return None
-            return frames[0].read_bytes()
+            if len(frames) == 1:
+                return frames[0].read_bytes()
+            import frame_sheet
+            return frame_sheet.contact_sheet(frames)
         except Exception as exc:  # noqa: BLE001 - extraction is best-effort; skip the clip
             logger.warning("frame extraction failed for %s (%s); skipping",
                            ctx.image_path.name, exc)
@@ -363,6 +369,16 @@ class BaseVisionWorker(ABC):
         finally:
             if frames:
                 video_frames.cleanup_frames(frames)
+
+    @staticmethod
+    def _video_classify_frames() -> int:
+        """How many frames of a clip to classify (``VIDEO_CLASSIFY_FRAMES``,
+        default 4, clamped to 1..9)."""
+        try:
+            wanted = int(os.environ.get("VIDEO_CLASSIFY_FRAMES", "4"))
+        except ValueError:
+            wanted = 4
+        return max(1, min(wanted, 9))
 
     def _resize_jpeg(self, data: bytes) -> bytes | None:
         if not data:
@@ -444,6 +460,10 @@ class BaseVisionWorker(ABC):
         except FileNotFoundError:
             return _Outcome.SKIPPED
 
+        # An edit pair's sidecar + control images travel with their target
+        # (re-keyed to the new stem). No-op for a plain image.
+        is_edit_pair = self._move_pair_companions(ctx, dest_dir, safe_name)
+
         # Move the scraper-side .meta.json sidecar (distinct from the
         # vision-worker's .vision.json audit record written just below). Without
         # this the sibling metadata gets orphaned in the queue root when the
@@ -459,21 +479,43 @@ class BaseVisionWorker(ABC):
                 logger.debug("scraper .meta.json move failed for %s: %s",
                              ctx.image_path.name, exc)
 
+        # A requeued item carries its caption provenance with it (see
+        # requeue_sorted): keep it beside the re-sorted file so a caption the
+        # model or a person wrote is not re-labelled as a scraped prompt.
+        src_provenance = ctx.image_path.parent / f"{ctx.image_path.stem}.caption.json"
+        if src_provenance.exists():
+            try:
+                shutil.move(str(src_provenance), str(dest_dir / f"{safe_name}.caption.json"))
+            except OSError as exc:
+                logger.debug("caption provenance move failed for %s: %s",
+                             ctx.image_path.name, exc)
+
         # Auto-caption: write the model's caption to .txt when enabled. The
         # source-side prompt (if any) was just moved to `final_txt`; we only
         # overwrite it when the admin has explicitly opted in. This is the
         # contract surfaced in the dashboard's Vision tab.
         caption_cfg = CaptionConfig.from_env()
-        if caption_cfg.enabled:
+        wrote_model_caption = False
+        # A pair's .txt is its edit instruction: a single-image caption must
+        # never overwrite it (instructions are drafted from BOTH images). Nor
+        # may AUTO_CAPTION_OVERWRITE replace a caption a person wrote or
+        # reviewed (its record travels with a requeued item).
+        replaced_text = ""
+        if caption_cfg.enabled and not is_edit_pair \
+                and not self._caption_is_protected(final_img):
             raw_caption = (result.get("caption") or "").strip()
             if raw_caption:
                 had_source_prompt = bool(ctx.prompt_text.strip())
                 if not had_source_prompt or caption_cfg.overwrite:
                     try:
                         final_txt.write_text(raw_caption, encoding="utf-8")
+                        wrote_model_caption = True
+                        replaced_text = ctx.prompt_text.strip()
                     except OSError as exc:
                         logger.warning("caption write failed for %s: %s",
                                        final_img.name, exc)
+        self._record_caption_provenance(
+            ctx, final_img, final_txt, wrote_model_caption, caption_cfg.style, replaced_text)
 
         final_meta.write_text(
             json.dumps(result, indent=2, ensure_ascii=False),
@@ -489,6 +531,72 @@ class BaseVisionWorker(ABC):
             "[%s] OVR:%s REL:%s | %s", final_category, ovr, rel, ctx.image_path.name,
         )
         return final_category
+
+    @staticmethod
+    def _move_pair_companions(ctx: ClassifyContext, dest_dir: Path, new_stem: str) -> bool:
+        """Move an edit pair's sidecar + controls beside the sorted target.
+
+        Returns True when the item is an edit pair. Best-effort like the other
+        sidecar moves: a failure is logged, never fatal to finalize.
+        """
+        try:
+            import edit_pairs
+            src_dir, src_stem = ctx.image_path.parent, ctx.image_path.stem
+            if not edit_pairs.companions_for(src_dir, src_stem):
+                return False
+            edit_pairs.move_companions(src_dir, src_stem, dest_dir, new_stem)
+            return True
+        except Exception as exc:  # noqa: BLE001 - never break finalize
+            logger.warning("edit-pair companions not moved for %s: %s",
+                           ctx.image_path.name, exc)
+            return True
+
+    @staticmethod
+    def _caption_is_protected(final_img: Path) -> bool:
+        """True when the caption beside ``final_img`` was written or reviewed
+        by a person. If the record cannot be read, assume it is (fail closed)."""
+        try:
+            import caption_provenance
+            record = caption_provenance.read_provenance(final_img)
+        except Exception as exc:  # noqa: BLE001 - never break finalize
+            logger.warning("caption provenance unreadable for %s: %s", final_img.name, exc)
+            return True
+        return record is not None and (record.source == "human" or record.reviewed)
+
+    def _record_caption_provenance(
+        self, ctx: ClassifyContext, final_img: Path, final_txt: Path,
+        wrote_model_caption: bool, style: str, replaced_text: str = "",
+    ) -> None:
+        """Record who wrote ``final_txt`` in ``<stem>.caption.json``.
+
+        ``vlm`` when this worker just wrote the model's caption. Otherwise a
+        record that travelled with the item (a requeue) is kept as is. With
+        neither, the text came from the queue: ``sidecar`` for a user's own
+        folder import (the feeder marks ``prompt_origin``), else
+        ``source_prompt`` — a scraped generation prompt, which an export must
+        not pass off as a training caption. No ``.txt`` means nothing to
+        record. Best-effort: a failed write never breaks finalize.
+        """
+        try:
+            import caption_provenance
+            if not wrote_model_caption and caption_provenance.read_provenance(final_img):
+                return
+            if wrote_model_caption:
+                model = getattr(self, "model", None)
+                record = caption_provenance.CaptionProvenance(
+                    source="vlm", profile=style,
+                    model=model if isinstance(model, str) and model else None,
+                    replaced_text=replaced_text or None,
+                )
+            elif final_txt.exists():
+                origin = ctx.metadata.get("prompt_origin")
+                record = caption_provenance.CaptionProvenance(
+                    source="sidecar" if origin == "sidecar" else "source_prompt")
+            else:
+                return
+            caption_provenance.write_provenance(final_img, record)
+        except Exception as exc:  # noqa: BLE001 - provenance is best-effort, never fatal
+            logger.warning("caption provenance not recorded for %s: %s", final_img.name, exc)
 
     @staticmethod
     def _store_phash(final_img: Path) -> None:

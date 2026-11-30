@@ -137,6 +137,7 @@ def quarantine_orphans(buckets, dry_run: bool, limit: int | None) -> int:
                     print(f"  QUARANTINE {p.relative_to(SORTED_ROOT)} -> .quarantine/{dest.relative_to(QUARANTINE_DIR)}")
                     if not dry_run:
                         dest.parent.mkdir(parents=True, exist_ok=True)
+                        _move_extras(p, dest.parent, p.stem)
                         shutil.move(str(p), str(dest))
                     moved += 1
                     if limit and moved >= limit:
@@ -145,6 +146,26 @@ def quarantine_orphans(buckets, dry_run: bool, limit: int | None) -> int:
 
 
 # ── Requeue ──────────────────────────────────────────────────────────────────
+
+
+def _move_extras(image: Path, dest_dir: Path, dest_stem: str) -> None:
+    """Move what must stay with ``image`` — its caption provenance record and,
+    for an edit pair, the pair sidecar + controls — to ``dest_dir`` under
+    ``dest_stem``. Call BEFORE moving the image itself.
+
+    Raises:
+        FileExistsError: a destination name is taken; nothing was moved.
+    """
+    import edit_pairs
+
+    provenance = image.with_name(f"{image.stem}.caption.json")
+    new_provenance = dest_dir / f"{dest_stem}.caption.json"
+    if provenance.exists() and new_provenance.exists():
+        raise FileExistsError(f"refusing to overwrite {new_provenance}")
+    edit_pairs.move_companions(image.parent, image.stem, dest_dir, dest_stem)
+    if provenance.exists():
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(provenance), str(new_provenance))
 
 
 def _strip_filename(stem: str) -> str | None:
@@ -186,8 +207,17 @@ def requeue_triples(buckets, dry_run: bool, limit: int | None) -> int:
             print(f"  REQUEUE  [{cat}/{src}] {stem} -> queue/{src}/{msg_id}{ext}")
             if not dry_run:
                 queue_target.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(old_image), str(new_image))
+                # Caption provenance and an edit pair's sidecar + controls
+                # travel with the item, and land BEFORE the image: a worker
+                # polling the queue pops by image, so it can never see the
+                # image without them (and relabel a human caption as scraped).
+                try:
+                    _move_extras(old_image, queue_target, msg_id)
+                except FileExistsError as exc:
+                    print(f"  SKIP     [{cat}/{src}] {stem}: {exc}")
+                    continue
                 shutil.move(str(old_txt), str(new_txt))
+                shutil.move(str(old_image), str(new_image))
                 # Synthesise a minimal .meta.json so the vision worker has the
                 # source label - it falls back to {} if absent, but giving it
                 # an explicit message_id keeps audit trails consistent.

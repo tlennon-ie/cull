@@ -164,6 +164,9 @@ def process_one(img_path: Path, seen: SeenStore) -> bool:
             "timestamp": "",
             "queued_at": datetime.now(timezone.utc).isoformat(),
             "pipeline_topic": get_optional("PIPELINE_TOPIC"),
+            # The .txt came with the user's own files — not a scraped
+            # generation prompt (see caption_provenance).
+            "prompt_origin": "sidecar",
         }
         saved = save_to_queue(SOURCE_NAME, tmp_path, prompt, metadata)
         if saved is None:

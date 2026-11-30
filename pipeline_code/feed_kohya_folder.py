@@ -307,6 +307,8 @@ def process_one(root: Path, entry: KohyaEntry, seen: SeenStore) -> bool:
             "timestamp": "",
             "queued_at": datetime.now(timezone.utc).isoformat(),
             "pipeline_topic": os.environ.get("PIPELINE_TOPIC", ""),
+            # The .txt is the dataset's own caption, not a scraped prompt.
+            "prompt_origin": "sidecar",
             # Kohya-specific tags (recorded, not consumed by the pipeline yet).
             "kohya_concept": entry.concept,
             "kohya_repeats": entry.repeats,
