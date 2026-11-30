@@ -303,6 +303,17 @@ cull export <slug> --profile cull-dataset --kind speech --out DIR
 - Quality checks (silent, mostly silent, peaks at full scale) are measured at
   ingest and surface as export warnings; no track is dropped silently.
 
+#### `cull audio split --input FILE_OR_DIR --out DIR [--noise-db N] [--min-silence S] [--min-seconds S] [--max-seconds S] [--pad S] [--json]`
+
+Splits long recordings at silences into lossless FLAC segments, with no
+model. Every threshold is adjustable because no single setting suits all
+audio: raise `--noise-db` (e.g. `-30`) for noisy recordings, lower
+`--min-silence` to split on shorter pauses. A stretch longer than
+`--max-seconds` with no silence in it is cut at the limit and reported as
+`hard_cut` so a person can check the join. Each segment gets a
+`<stem>.clip.json` (source name, sha256, cut times, settings). `--out` must
+be outside `data/`; ingest it afterwards with `cull audio ingest`.
+
 #### `cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]`
 
 Queues target videos with ORDERED references for `--kind video_ref` datasets

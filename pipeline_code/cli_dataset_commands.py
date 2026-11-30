@@ -14,6 +14,9 @@ command groups to its sub-parser. The work lives in :mod:`dataset_ops`.
     cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]
     cull audio ingest --input DIR [--role music|speech] [--job SLUG]
                       [--source NAME] [--json]
+    cull audio split --input FILE_OR_DIR --out DIR [--noise-db N]
+                     [--min-silence S] [--min-seconds S] [--max-seconds S]
+                     [--pad S] [--json]
 """
 from __future__ import annotations
 
@@ -182,6 +185,24 @@ def cmd_audio_ingest(args: argparse.Namespace) -> int:
     return cli.EXIT_SUBPROCESS_FAIL if report["failed"] else cli.EXIT_OK
 
 
+def cmd_audio_split(args: argparse.Namespace) -> int:
+    cli = _cli()
+    try:
+        report = dataset_ops.split_audio(
+            args.input, args.out, noise_db=args.noise_db, min_silence_s=args.min_silence,
+            min_seconds=args.min_seconds, max_seconds=args.max_seconds, pad_s=args.pad)
+    except dataset_ops.DatasetOpError as exc:
+        return _fail(args, f"audio split failed: {exc}")
+    if args.json:
+        cli._emit({"ok": not report["failed"], **report}, as_json=True)
+    else:
+        print(f"wrote {report['segment_count']} segment(s) -> {report['out_dir']}; "
+              f"hard cuts={report['hard_cut_count']} failed={len(report['failed'])}")
+        for failure in report["failed"]:
+            print(f"  FAILED {failure['source']}: {failure['reason']}", file=sys.stderr)
+    return cli.EXIT_SUBPROCESS_FAIL if report["failed"] else cli.EXIT_OK
+
+
 # ── registration ─────────────────────────────────────────────────────────────
 
 
@@ -273,6 +294,25 @@ def register(sub: Any) -> None:
     cli._add_json_flag(p_audio)
     p_audio.set_defaults(func=cmd_audio_ingest)
 
+    p_asplit = audio_sub.add_parser(
+        "split", help="Split recordings at silences (no model) into FLAC segments, each "
+                      "with a record of its source and cut times.")
+    p_asplit.add_argument("--input", required=True, help="Audio file or folder.")
+    p_asplit.add_argument("--out", required=True, help="Folder for the segments.")
+    p_asplit.add_argument("--noise-db", type=float, default=None,
+                          help="Silence threshold in dB (default -40; raise for noisy audio).")
+    p_asplit.add_argument("--min-silence", type=float, default=None,
+                          help="Shortest silence that splits, seconds (default 0.4).")
+    p_asplit.add_argument("--min-seconds", type=float, default=None,
+                          help="Shortest segment kept (default 2).")
+    p_asplit.add_argument("--max-seconds", type=float, default=None,
+                          help="Longest segment; longer stretches are hard-cut and flagged "
+                               "(default 30).")
+    p_asplit.add_argument("--pad", type=float, default=None,
+                          help="Silence kept at each edge, seconds (default 0.1).")
+    cli._add_json_flag(p_asplit)
+    p_asplit.set_defaults(func=cmd_audio_split)
+
 
 __all__ = ["register", "cmd_caption_profiles", "cmd_caption_run", "cmd_pairs_ingest",
-           "cmd_clips_split", "cmd_refs_ingest", "cmd_audio_ingest"]
+           "cmd_clips_split", "cmd_refs_ingest", "cmd_audio_ingest", "cmd_audio_split"]

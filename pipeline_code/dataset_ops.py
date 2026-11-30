@@ -316,6 +316,57 @@ def ingest_audio(
         raise DatasetOpError(str(exc)) from None
 
 
+_AUDIO_SUFFIXES: tuple[str, ...] = (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".opus", ".aac")
+
+
+def split_audio(
+    source: str | Path, out_dir: str | Path, **settings: float,
+) -> dict[str, Any]:
+    """Split a recording (or every audio file in a folder) at silences.
+
+    Model-free: ``noise_db`` / ``min_silence_s`` / ``min_seconds`` /
+    ``max_seconds`` / ``pad_s`` are adjustable. Segments are lossless FLAC in
+    ``out_dir`` (outside the pipeline trees) with a record of source and cut
+    times; a stretch cut at the maximum length is flagged ``hard_cut``.
+    Sources are only read.
+    """
+    import audio_segment
+
+    src, dest = Path(source), Path(out_dir)
+    for root in (paths.sorted_root(), paths.queue_root(), paths.base_dir() / "audio"):
+        try:
+            dest.resolve().relative_to(root.resolve())
+        except ValueError:
+            continue
+        raise DatasetOpError("out_dir must be outside the pipeline's data trees")
+    try:
+        chosen = audio_segment.SplitSettings(
+            **{k: v for k, v in settings.items() if v is not None})
+    except (TypeError, ValueError) as exc:
+        raise DatasetOpError(f"invalid split settings: {exc}") from None
+    if src.is_dir():
+        files = sorted(p for p in src.iterdir() if p.is_file() and not p.is_symlink()
+                       and p.suffix.lower() in _AUDIO_SUFFIXES)
+    elif src.is_file() and not src.is_symlink():
+        files = [src]
+    else:
+        raise DatasetOpError("source must be an existing audio file or folder")
+    if not files:
+        raise DatasetOpError("no audio files found in the source folder")
+    segments: list[dict[str, Any]] = []
+    failed: list[dict[str, str]] = []
+    for path in files:
+        try:
+            segments += audio_segment.split_file(path, dest, chosen)
+        except audio_segment.SegmentError as exc:
+            failed.append({"source": path.name, "reason": str(exc)})
+    return {
+        "out_dir": str(dest), "segment_count": len(segments),
+        "hard_cut_count": sum(1 for s in segments if s["hard_cut"]),
+        "segments": segments, "failed": failed,
+    }
+
+
 # ── Video: scene split into a derived folder ─────────────────────────────────
 
 _VIDEO_SUFFIXES: tuple[str, ...] = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
@@ -368,5 +419,5 @@ def split_scenes(
 __all__ = [
     "DatasetOpError", "DEFAULT_PAIR_SOURCE", "list_caption_profiles",
     "recaption_job", "ingest_edit_pairs", "pair_info", "pair_manually", "split_scenes",
-    "DEFAULT_REFS_SOURCE", "ingest_reference_sets", "ingest_audio",
+    "DEFAULT_REFS_SOURCE", "ingest_reference_sets", "ingest_audio", "split_audio",
 ]
