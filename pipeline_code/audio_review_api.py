@@ -228,6 +228,7 @@ TAB_JS = ("{id:'audio',        label:'Audio',       hint:'Play, edit and approve
 SECTION_HTML = r"""
     <!-- AUDIO REVIEW: play each track, edit values, decide on proposals. -->
     <section x-show="view === 'job' && active === 'audio'" class="space-y-4">
+<!--AUDIO_TOOLS_CARD-->
       <div class="card rounded-xl p-5">
         <div class="flex flex-wrap items-center gap-3">
           <h2 class="text-lg font-semibold">Audio review</h2>

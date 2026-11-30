@@ -127,6 +127,7 @@ import caption_provenance
 import cull_dataset
 import cull_dataset_export
 import audio_review_api
+import dataset_tools_api
 import dataset_ops
 import export_options
 import export_profiles
@@ -9591,6 +9592,7 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
 
     <!-- EXPORT (training-ready dataset profiles + HuggingFace push) -->
     <section x-show="view === 'job' && active === 'export'" class="space-y-4">
+<!--DATASET_PREP_SECTION-->
       <div class="card rounded-xl p-5">
         <h3 class="font-semibold mb-1">Export dataset</h3>
         <p class="text-xs text-slate-400 mb-3">Pack <code x-text="currentJob"></code>'s kept images into a training-ready layout under <code>data/exports/</code>. Copy-only — your sorted library is never modified.</p>
@@ -9655,6 +9657,7 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
               </template>
             </select>
           </label>
+<!--DATASET_CLIP_FIELDS-->
           <label class="flex items-center gap-2 mt-6" x-show="exportForm.profile === 'cull-dataset'">
             <input type="checkbox" x-model="exportForm.allow_source_prompts" class="accent-indigo-500"/>
             <span class="text-sm">Export scraped generation prompts as captions</span>
@@ -9677,6 +9680,7 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
                   title="Compute totals + category breakdown + resolution histogram + sample paths before you commit to a full export">Preview</button>
           <span x-show="exportForm.error" class="text-xs text-rose-300" x-text="exportForm.error"></span>
         </div>
+<!--DATASET_REPORT-->
         <div x-show="exportForm.summary" x-cloak class="mt-3 bg-slate-900/70 border border-slate-700 rounded p-3 text-xs font-mono whitespace-pre-wrap" x-text="exportForm.summary ? JSON.stringify(exportForm.summary, null, 2) : ''"></div>
       </div>
 
@@ -12415,7 +12419,8 @@ function dashboard() {
     exportForm: { profile: 'kohya', trigger_word: '', train_val_split: '',
                   resolution_bucketing: false, repeats: '', video_bucketing: '',
                   concept: '', max_samples_per_shard: '', kind: 'image', caption_profile: '',
-                  allow_source_prompts: false,
+                  allow_source_prompts: false, clip_rule: '', min_frames: '',
+                  max_frames: '', report: null,
                   running: false, summary: null, error: '' },
     captionProfiles: {{ caption_profiles_json|safe }},
     pairForm: { target: '', control: '', instruction: '', replace: false,
@@ -12447,6 +12452,7 @@ function dashboard() {
                  form: { slug: '', cadence: '@daily', action: 'scrape', enabled: true } },
     visionHealth: { loading: false, probes: {}, fleet: [], error: '' },
     /*AUDIO_REVIEW_JS*/
+    /*DATASET_TOOLS_JS*/
     notify(message, type = 'info', timeout) {
       const id = ++this._toastSeq;
       if (timeout === undefined) timeout = (type === 'error') ? 6500 : 3800;
@@ -14686,6 +14692,7 @@ function dashboard() {
     // ── Dataset export ───────────────────────────────────────────────────────
     async runDatasetExport() {
       this.exportForm.running = true; this.exportForm.error = ''; this.exportForm.summary = null;
+      this.exportForm.report = null;
       const f = this.exportForm;
       const isContract = f.profile === 'cull-dataset';
       const body = { profile: f.profile };
@@ -14700,13 +14707,21 @@ function dashboard() {
         body.kind = f.kind;
         if (f.caption_profile.trim()) body.caption_profile = f.caption_profile.trim();
         if (f.allow_source_prompts) body.allow_source_prompts = true;
+        if (f.kind === 'video' || f.kind === 'video_ref') {
+          if (f.clip_rule) body.clip_rule = f.clip_rule;
+          if (String(f.min_frames).trim()) body.min_frames = parseInt(f.min_frames, 10);
+          if (String(f.max_frames).trim()) body.max_frames = parseInt(f.max_frames, 10);
+        }
       }
       try {
         const r = await fetch('/api/export/dataset', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
         });
         const j = await r.json();
-        if (j.success) { this.exportForm.summary = j.data; this.notify('Export complete', 'info'); }
+        if (j.success) {
+          this.exportForm.summary = j.data; this.notify('Export complete', 'info');
+          if (isContract) this.loadDatasetReport(j.data.out_dir || j.data.manifest);
+        }
         else { this.exportForm.error = j.error || 'export failed'; }
       } catch (e) { this.exportForm.error = 'network error'; }
       this.exportForm.running = false;
@@ -16075,8 +16090,14 @@ HTML_TEMPLATE = (
     .replace("<!--AUDIO_REVIEW_SECTION-->", audio_review_api.SECTION_HTML)
     .replace("/*AUDIO_REVIEW_TAB*/", audio_review_api.TAB_JS)
     .replace("/*AUDIO_REVIEW_JS*/", audio_review_api.ALPINE_JS)
+    .replace("<!--AUDIO_TOOLS_CARD-->", dataset_tools_api.AUDIO_TOOLS_HTML)
+    .replace("<!--DATASET_PREP_SECTION-->", dataset_tools_api.PREP_HTML)
+    .replace("<!--DATASET_CLIP_FIELDS-->", dataset_tools_api.CLIP_FIELDS_HTML)
+    .replace("<!--DATASET_REPORT-->", dataset_tools_api.REPORT_HTML)
+    .replace("/*DATASET_TOOLS_JS*/", dataset_tools_api.ALPINE_JS)
 )
 app.register_blueprint(audio_review_api.bp)
+app.register_blueprint(dataset_tools_api.bp)
 
 
 @app.route("/")
