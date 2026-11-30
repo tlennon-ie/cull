@@ -551,6 +551,8 @@ def test_audio_interpreter_and_model_paths_are_not_dashboard_settings() -> None:
 
 
 @pytest.mark.parametrize("raw", [r"\\evil\share\python.exe", "//evil/share/python",
+                                 "\\/evil/share/python.exe", "/\\evil\\share\\python.exe",
+                                 r"\\?\UNC\evil\share\python.exe",
                                  "python", "envs/audio/python.exe"])
 def test_interpreter_must_be_an_absolute_local_path(monkeypatch, raw: str) -> None:
     monkeypatch.setenv(ar.ENV_PYTHON, raw)

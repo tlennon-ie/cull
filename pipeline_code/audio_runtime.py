@@ -88,7 +88,12 @@ def _local_path(raw: str, setting: str) -> Path:
     A relative path would depend on the working directory, and a network
     share would let another machine supply the code that gets executed.
     """
-    if raw.startswith(("\\\\", "//")):
+    # Decide on the NORMALISED form, the way the OS will read it: mixed
+    # separators ("\/host/share", "/\host") and device prefixes all
+    # normalise to a drive that starts with two backslashes.
+    normalised = os.path.normpath(raw.replace("/", os.sep)) if os.name == "nt" else raw
+    drive = os.path.splitdrive(normalised)[0]
+    if drive.startswith("\\\\") or normalised.startswith(("\\\\", "//")):
         raise AudioRuntimeError(f"{setting} must be a local path, not a network share")
     path = Path(raw)
     if not path.is_absolute():
