@@ -157,21 +157,122 @@ carrying auth params, custom `config_json` blobs) can still carry secrets.
 Starts the supervisor for the currently active job. Blocking. Prefer
 launching this in a detached process and driving with `cull jobs watch`.
 
-#### `cull export kohya --job SLUG --out PATH [--json]`
+#### `cull export kohya --job SLUG --out PATH [options] [--json]`
 
 Convenience wrapper on `export_profiles.export_dataset(slug, "kohya", out)`.
-Writes a flat image + caption pair tree under `PATH`.
+Writes a flat image + caption pair tree under `PATH`. Takes the shared export
+options, e.g. `--trigger-word tok --repeats 10 --concept myconcept`.
 
 #### `cull export hf --job SLUG --repo user/name [--public] [--include-video] [--json]`
 
 Pushes the curated set to a HuggingFace dataset repo (PRIVATE by default).
 Requires `HF_TOKEN` in the environment. Never surfaces the token.
 
-#### `cull export <slug> --profile P --out PATH [--json]` (legacy)
+#### `cull export <slug> --profile P --out PATH [options] [--json]`
 
-The pre-existing profile export contract. Prefer the two convenience wrappers
-above; only reach for this when you need `webdataset`, `folders`, or
-`clip_caption`.
+Profile export: `kohya`, `webdataset`, `folders`, `clip_caption`, or
+`cull-dataset`. Shared options (each profile uses the ones that apply):
+`--trigger-word`, `--train-val-split`, `--categories A B`, `--resolution-bucketing`, `--repeats`, `--concept`, `--max-samples-per-shard`, `--video-bucketing`, `--kind`, `--caption-profile`.
+
+`--profile cull-dataset` writes the **`cull-dataset` v1 contract** that the
+Bracket training orchestrator consumes: `cull-dataset.json` (manifest) +
+`data/<id>.<ext>` + final `data/<id>.txt` caption sidecars (`val/data/` when
+`--train-val-split` is set). cull owns media, captions and manifest; Bracket
+renders every trainer config. Rules an agent must know:
+
+- `PATH` must be empty or absent — the export refuses to mix with old files.
+- Every item needs a caption. Otherwise the export exits 5, writes nothing,
+  and the error lists the offending item ids. Caption them (or re-run with
+  auto-captioning on) and export again.
+- `--trigger-word` is written into every sidecar; the trainer must NOT add it
+  again.
+- `--kind image`, `--kind image_edit` and `--kind video` are implemented;
+  other kinds fail with "not implemented". `image_edit` exports the job's edit pairs only
+  (target = edited result, `control_1/<id>` = source, caption = instruction);
+  `image` never exports a pair target.
+- `--caption-profile` picks the model family (`cull caption profiles`). It
+  sets the sidecar layout and where the trigger word goes, and warns when a
+  caption is over that encoder's token limit (an estimate).
+- A scraped generation prompt is not a training caption: items whose caption
+  provenance is `source_prompt` make the export fail, listing their ids.
+  Re-caption them (`cull caption run`) or pass `--allow-source-prompts` when
+  the user really wants the prompts.
+- A caption with NO provenance record (a library sorted before provenance
+  existed) is of unknown origin and is refused the same way — it may be a
+  scraped prompt. Review/re-caption it, or pass `--allow-source-prompts`.
+- A model-drafted edit instruction is refused until a person has reviewed it.
+- `--kind video` needs `ffmpeg` and `ffprobe`. Every clip is measured (real
+  fps, counted frames, audio presence) and conformed to the model's frame
+  grid: `--caption-profile` picks the rule (`minimax_h3` 17n+5 @24,
+  `ltx2` 8n+1 @24, `wan` 4n+1 @16, `hunyuan_video_15` 4n+1 @24, `framepack`
+  4n+1 @30) or pass `--clip-rule` (`wan22`, `none`, …). Clips are converted
+  to that fps and trimmed from the start to the largest grid length — never
+  padded or time-stretched — with audio muxed in. `--max-frames` /
+  `--min-frames` bound the length (e.g. `--min-frames 124 --max-frames 345`
+  for musubi MiniMax-H3). Clips too short are listed in `rejected` with a
+  reason; `cull-derivations.json` in the export records each clip's source
+  and cut times. Sources in `data/sorted` are never modified.
+- A produced export is `unproven` for a given trainer until a real training
+  run has saved an adapter from it. Never report a model as supported because
+  a profile for it exists.
+
+#### `cull export validate DIR [--no-hash] [--json]`
+
+Checks any `cull-dataset` export against the v1 contract (paths, ids,
+captions, hashes, kind-specific rules). Exit 0 = valid, 5 = errors; every
+issue names its item id. `--json` returns
+`{ok, kind, item_count, errors[], warnings[]}`.
+
+#### `cull caption profiles [--kind KIND] [--json]`
+
+Lists the per-model caption profiles: writing style, sidecar layout (`plain`,
+`ace_step`, `yue2`, `ideogram4`, `transcript`), token limit (`null` =
+unverified) and the pinned trainer source a layout was confirmed in.
+
+#### `cull caption run --profile P [--job SLUG] [--dry-run] [--limit N] [--include-unreviewed] [--categories A B] [--base-url URL --model NAME] [--json]`
+
+Captions ALREADY-SORTED items for a profile, in place — nothing is re-sorted
+or re-scored. It calls the job's configured local vision endpoint (the first
+enabled fleet worker with a model set), so **ask the user before running it
+and check the GPU is idle**; `--dry-run` calls no model and lists what would
+be captioned.
+
+- Captions items with no caption, or whose caption is a scraped prompt (the
+  replaced prompt is kept in `<stem>.caption.json`).
+- `--include-unreviewed` also replaces unreviewed model/unknown captions.
+- A caption a person wrote or reviewed is never replaced.
+- With an edit profile (e.g. `qwen_image_edit`) it drafts instructions for
+  edit pairs from BOTH images; drafts must be reviewed by a person.
+- Exit 5 if any item failed; failures are listed per item.
+
+Caption provenance lives in `<stem>.caption.json` beside each item:
+`{source: vlm|source_prompt|human|asr|sidecar, profile, model, reviewed}`.
+Saving a caption in the dashboard marks it reviewed (and `human` if the text
+changed). Items sorted before this existed have no record and export as
+`sidecar` (unknown origin).
+
+#### `cull clips split --input FILE_OR_DIR --out DIR [--threshold T] [--min-seconds S] [--json]`
+
+Cuts a video (or each video in a folder) into one clip per detected scene,
+with audio, into `DIR` (must be outside `data/queue` / `data/sorted`). Each
+clip gets a `<stem>.clip.json` with its source name, sha256 and cut times.
+The source is never modified. Add `DIR` as a local-folder import so every
+scene is classified and captioned on its own. Needs `ffmpeg` + `ffprobe`.
+
+Video captions: `cull caption run --profile ltx2` (or `minimax_h3`, `wan`, …)
+captions each clip from six timestamped frames spread across it, tells the
+model to describe only what those frames show, and records the timestamps in
+`<stem>.caption.json`. During classification a clip is judged on a contact
+sheet of `VIDEO_CLASSIFY_FRAMES` frames (default 4), not a single frame.
+
+#### `cull pairs ingest --targets DIR --controls DIR [DIR ...] [--job SLUG] [--source NAME] [--json]`
+
+Queues edit pairs: files in `--targets` (edited results) are paired with the
+same-stem file in each `--controls` folder, in order (first = source image).
+Pairing is by identical stem only — unmatched and ambiguous stems are
+reported and skipped, never guessed. The user's folders are only read. A
+`<stem>.txt` beside a target becomes its edit instruction. Pairs then flow
+through classification like any item and keep their controls.
 
 ---
 

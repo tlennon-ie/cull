@@ -144,7 +144,12 @@ The MCP server never spawns the supervisor — the dashboard owns that subproces
 
 | Tool | Input | Returns |
 |------|-------|---------|
-| `cull_export_kohya` | `slug`, `out_dir` | `{sample_count, categories, out_dir}` |
+| `cull_export_kohya` | `slug`, `out_dir`, export options (`trigger_word?`, `repeats?`, `concept?`, `train_val_split?`, `categories?`, …) | `{sample_count, categories, out_dir}` |
+| `cull_export_dataset` | `slug`, `out_dir` (must be empty), `profile?` (default `cull-dataset`), every export option incl. `kind?`, `caption_profile?` | The export summary. For `cull-dataset`: `{kind, caption_profile, manifest, splits, caption_sources, warnings, …}`. An item with no caption is an error carrying `item_ids` |
+| `cull_list_caption_profiles` | `kind?` | `{note, profiles:[{id, label, kinds, style, layout, token_limit, over_limit, takes_trigger, confirmed_in, note}]}` |
+| `cull_recaption` | `slug`, `profile`, `dry_run?`, `limit?`, `include_unreviewed?`, `categories?` | `{captioned_count, captioned[], skipped{}, failed[]}` — captions sorted items in place via the job's local vision endpoint; never replaces human/reviewed captions. Run with `dry_run` first |
+| `cull_ingest_edit_pairs` | `slug`, `targets_dir`, `control_dirs[]` (control_1 first), `source?` | `{ingested_count, unmatched[], ambiguous[], skipped[], queue_dir}` — pairs by identical stem only |
+| `cull_validate_dataset` | `export_dir`, `check_hashes?` (default true) | `{ok, kind, item_count, errors[], warnings[]}` for a `cull-dataset` v1 export |
 | `cull_export_hf` | `slug`, `repo` (namespace/name), `private?` (default true) | `{uploaded, repo, url}` — requires `HF_TOKEN` in the environment |
 
 ---
