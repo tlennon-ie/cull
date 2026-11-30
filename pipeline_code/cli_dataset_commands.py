@@ -11,6 +11,7 @@ command groups to its sub-parser. The work lives in :mod:`dataset_ops`.
                       [--source NAME] [--json]
     cull clips split --input FILE_OR_DIR --out DIR [--threshold T]
                      [--min-seconds S] [--json]
+    cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]
 """
 from __future__ import annotations
 
@@ -129,6 +130,34 @@ def cmd_clips_split(args: argparse.Namespace) -> int:
     return cli.EXIT_SUBPROCESS_FAIL if report["failed"] else cli.EXIT_OK
 
 
+# ── refs ─────────────────────────────────────────────────────────────────────
+
+
+def cmd_refs_ingest(args: argparse.Namespace) -> int:
+    cli = _cli()
+    job, code = cli._job_or_error(args.job, as_json=args.json)
+    if job is None:
+        return code
+    try:
+        report = dataset_ops.ingest_reference_sets(
+            job.slug, args.targets, args.refs, source=args.source)
+    except dataset_ops.DatasetOpError as exc:
+        return _fail(args, f"reference ingest failed: {exc}")
+    problems = report["unmatched_count"] + report["skipped_count"]
+    if args.json:
+        cli._emit({"ok": problems == 0, **report}, as_json=True)
+    else:
+        print(f"queued {report['ingested_count']} video(s) with references -> "
+              f"{report['queue_dir']}; unmatched={report['unmatched_count']} "
+              f"skipped={report['skipped_count']}")
+        for kind in ("unmatched", "skipped"):
+            for entry in report[kind]:
+                print(f"  {kind.upper()} {entry}", file=sys.stderr)
+    if problems and not report["ingested_count"]:
+        return cli.EXIT_SUBPROCESS_FAIL
+    return cli.EXIT_OK
+
+
 # ── registration ─────────────────────────────────────────────────────────────
 
 
@@ -194,6 +223,19 @@ def register(sub: Any) -> None:
     cli._add_json_flag(p_split)
     p_split.set_defaults(func=cmd_clips_split)
 
+    _refs, refs_sub = _group(sub, "refs", "Reference sets for video targets (video_ref).")
+    p_refs = refs_sub.add_parser(
+        "ingest", help="Queue target videos with ordered references. --refs holds one "
+                       "sub-folder per target stem; its files in name order are the "
+                       "references (name a video '<x>.visual.mp4' for visual-only).")
+    p_refs.add_argument("--targets", required=True, help="Folder of target videos.")
+    p_refs.add_argument("--refs", required=True, help="Folder of per-target reference folders.")
+    p_refs.add_argument("--job", default=None, help="Job slug (default: active job).")
+    p_refs.add_argument("--source", default=dataset_ops.DEFAULT_REFS_SOURCE,
+                        help="Queue source name.")
+    cli._add_json_flag(p_refs)
+    p_refs.set_defaults(func=cmd_refs_ingest)
+
 
 __all__ = ["register", "cmd_caption_profiles", "cmd_caption_run", "cmd_pairs_ingest",
-           "cmd_clips_split"]
+           "cmd_clips_split", "cmd_refs_ingest"]

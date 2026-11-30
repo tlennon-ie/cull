@@ -541,7 +541,10 @@ class BaseVisionWorker(ABC):
         """
         try:
             import edit_pairs
+            import reference_sets
             src_dir, src_stem = ctx.image_path.parent, ctx.image_path.stem
+            # A video target's ordered references travel with it too.
+            reference_sets.move_companions(src_dir, src_stem, dest_dir, new_stem)
             if not edit_pairs.companions_for(src_dir, src_stem):
                 return False
             edit_pairs.move_companions(src_dir, src_stem, dest_dir, new_stem)

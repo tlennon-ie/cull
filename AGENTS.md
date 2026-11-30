@@ -186,8 +186,8 @@ renders every trainer config. Rules an agent must know:
   auto-captioning on) and export again.
 - `--trigger-word` is written into every sidecar; the trainer must NOT add it
   again.
-- `--kind image`, `--kind image_edit` and `--kind video` are implemented;
-  other kinds fail with "not implemented". `image_edit` exports the job's edit pairs only
+- `--kind image`, `--kind image_edit`, `--kind video` and `--kind video_ref`
+  are implemented; `music` and `speech` fail with "not implemented". `image_edit` exports the job's edit pairs only
   (target = edited result, `control_1/<id>` = source, caption = instruction);
   `image` never exports a pair target.
 - `--caption-profile` picks the model family (`cull caption profiles`). It
@@ -264,6 +264,24 @@ captions each clip from six timestamped frames spread across it, tells the
 model to describe only what those frames show, and records the timestamps in
 `<stem>.caption.json`. During classification a clip is judged on a contact
 sheet of `VIDEO_CLASSIFY_FRAMES` frames (default 4), not a single frame.
+
+#### `cull refs ingest --targets DIR --refs DIR [--job SLUG] [--source NAME] [--json]`
+
+Queues target videos with ORDERED references for `--kind video_ref` datasets
+(MiniMax-H3 Ref2VA style). `--refs` holds one sub-folder per target, named
+like the target's file stem; that folder's files, in file-name order, are the
+references (images, videos, audio; at most 12). Name a video
+`<name>.visual.mp4` to mark it visual-only (its sound is not used). A
+`<stem>.txt` beside a target becomes its caption. A target with no folder, or
+a folder with no target, is reported as unmatched — nothing is guessed, and
+the user's folders are only read.
+
+`cull export <slug> --profile cull-dataset --kind video_ref --caption-profile
+minimax_h3 --out DIR` then exports only clips that carry references: the
+target is conformed like `--kind video`, references are copied to
+`refs/<id>_<n>.<ext>` and listed in order, and a visual-only or silent video
+reference gets `audio_path: null`. A missing reference file fails the export
+naming the item.
 
 #### `cull pairs ingest --targets DIR --controls DIR [DIR ...] [--job SLUG] [--source NAME] [--json]`
 

@@ -43,7 +43,7 @@ OPTION_SPECS: tuple[OptionSpec, ...] = (
     OptionSpec("concept", "str", "kohya: concept folder name."),
     OptionSpec("max_samples_per_shard", "int", "webdataset: samples per .tar shard."),
     OptionSpec("video_bucketing", "str", "clip_caption: duration | fps | resolution."),
-    OptionSpec("kind", "str", "cull-dataset: dataset kind (image, image_edit, video)."),
+    OptionSpec("kind", "str", "cull-dataset: dataset kind (image, image_edit, video, video_ref)."),
     OptionSpec("caption_profile", "str",
                "cull-dataset: caption profile id (see caption_profiles), e.g. plain, z_image."),
     OptionSpec("allow_source_prompts", "bool",

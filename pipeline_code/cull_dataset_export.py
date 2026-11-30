@@ -56,7 +56,8 @@ DEFAULT_CAPTION_PROFILE: str = caption_profiles.DEFAULT_PROFILE
 SOURCE_PROMPT: str = "source_prompt"
 EDIT_KIND: str = "image_edit"
 VIDEO_KIND: str = "video"
-SUPPORTED_KINDS: tuple[str, ...] = ("image", EDIT_KIND, VIDEO_KIND)
+VIDEO_REF_KIND: str = "video_ref"
+SUPPORTED_KINDS: tuple[str, ...] = ("image", EDIT_KIND, VIDEO_KIND, VIDEO_REF_KIND)
 
 _ID_STRIP_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _FALLBACK_ID: str = "item"
@@ -371,12 +372,12 @@ def write_export(
     profile = resolve_profile(kind, caption_profile)
     caption_profile = profile.id
 
-    if kind == VIDEO_KIND:
+    if kind in (VIDEO_KIND, VIDEO_REF_KIND):
         import cull_dataset_video_export  # lazy: that module imports this one
         return cull_dataset_video_export.write_video_export(
             samples, out_dir, profile=profile, trigger_word=trigger,
             train_val_split=train_val_split, allow_source_prompts=allow_source_prompts,
-            clip_rule=clip_rule, max_frames=max_frames, min_frames=min_frames,
+            clip_rule=clip_rule, max_frames=max_frames, min_frames=min_frames, kind=kind,
         )
     stills = [s for s in samples if not s.is_video]
     if kind == EDIT_KIND:

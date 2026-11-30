@@ -163,6 +163,8 @@ def _move_extras(image: Path, dest_dir: Path, dest_stem: str) -> None:
     if provenance.exists() and new_provenance.exists():
         raise FileExistsError(f"refusing to overwrite {new_provenance}")
     edit_pairs.move_companions(image.parent, image.stem, dest_dir, dest_stem)
+    import reference_sets
+    reference_sets.move_companions(image.parent, image.stem, dest_dir, dest_stem)
     if provenance.exists():
         dest_dir.mkdir(parents=True, exist_ok=True)
         shutil.move(str(provenance), str(new_provenance))

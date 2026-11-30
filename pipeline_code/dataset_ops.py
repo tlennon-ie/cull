@@ -200,6 +200,95 @@ def pair_manually(
     return pair_info(target)
 
 
+# ── Video references: ingest target clips with ordered references ────────────
+
+DEFAULT_REFS_SOURCE: str = "video_refs"
+_REF_TARGET_SUFFIXES: tuple[str, ...] = (".mp4", ".mov", ".webm", ".mkv")
+_VISUAL_ONLY_MARK: str = ".visual"
+
+
+def _reference_sources(folder: Path) -> list[Any]:
+    """The references in one per-target folder, ordered by file name. A video
+    named ``<name>.visual.<ext>`` is a visual-only reference."""
+    import reference_sets
+
+    files = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name)
+    return [
+        reference_sets.ReferenceSource(
+            path=p, visual_only=p.stem.lower().endswith(_VISUAL_ONLY_MARK))
+        for p in files
+    ]
+
+
+def _stage_reference_item(target: Path, sources: list[Any], dest: Path) -> None:
+    """Copy references, caption (+ provenance) and finally the target into ``dest``."""
+    import shutil
+
+    import caption_provenance
+    import reference_sets
+
+    reference_sets.check_sources(target, sources)
+    stem = target.stem
+    try:
+        reference_sets.install_refs(dest, stem, sources)
+        caption = target.with_suffix(".txt")
+        if caption.is_file():
+            shutil.copyfile(caption, dest / f"{stem}.txt")
+            caption_provenance.write_provenance(
+                dest / target.name, caption_provenance.CaptionProvenance(source="sidecar"))
+        shutil.copyfile(target, dest / target.name)  # last: a worker pops by media file
+    except BaseException:
+        for leftover in dest.glob(f"{stem}.*"):
+            leftover.unlink(missing_ok=True)
+        raise
+
+
+def ingest_reference_sets(
+    slug: str, targets_dir: str | Path, refs_dir: str | Path, *,
+    source: str = DEFAULT_REFS_SOURCE,
+) -> dict[str, Any]:
+    """Queue video targets with their ordered references for ``slug``.
+
+    ``refs_dir`` holds one sub-folder per target, named like the target's
+    stem; its files, in file-name order, are that target's references (at most
+    12; images, videos, audio). Nothing is guessed: a target without a folder
+    or a folder without a target is reported. Sources are only read.
+    """
+    import reference_sets
+
+    job = _require_job(slug)
+    if not _SOURCE_RE.match(source or ""):
+        raise DatasetOpError("source must match [a-z0-9_]{1,64}")
+    targets_root, refs_root = Path(targets_dir), Path(refs_dir)
+    if not targets_root.is_dir() or not refs_root.is_dir():
+        raise DatasetOpError("targets_dir and refs_dir must be existing folders")
+    dest = paths.queue_dir(job.slug) / source
+    dest.mkdir(parents=True, exist_ok=True)
+    targets = {p.stem: p for p in sorted(targets_root.iterdir())
+               if p.is_file() and p.suffix.lower() in _REF_TARGET_SUFFIXES}
+    folders = {p.name: p for p in sorted(refs_root.iterdir()) if p.is_dir()}
+    report: dict[str, list[Any]] = {"ingested": [], "unmatched": [], "skipped": []}
+    for stem in sorted(set(targets) | set(folders)):
+        if stem not in targets or stem not in folders:
+            missing = "no reference folder" if stem in targets else "no target video"
+            report["unmatched"].append({"stem": stem, "reason": missing})
+            continue
+        if any(dest.glob(f"{stem}.*")):
+            report["skipped"].append({"stem": stem, "reason": "already in the queue"})
+            continue
+        try:
+            sources = _reference_sources(folders[stem])
+            _stage_reference_item(targets[stem], sources, dest)
+        except (reference_sets.ReferenceSetError, OSError) as exc:
+            report["skipped"].append({"stem": stem, "reason": str(exc)})
+            continue
+        report["ingested"].append({"stem": stem, "references": len(sources)})
+    return {
+        "slug": job.slug, "source": source, "queue_dir": str(dest),
+        **{f"{key}_count": len(value) for key, value in report.items()}, **report,
+    }
+
+
 # ── Video: scene split into a derived folder ─────────────────────────────────
 
 _VIDEO_SUFFIXES: tuple[str, ...] = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
@@ -251,4 +340,5 @@ def split_scenes(
 __all__ = [
     "DatasetOpError", "DEFAULT_PAIR_SOURCE", "list_caption_profiles",
     "recaption_job", "ingest_edit_pairs", "pair_info", "pair_manually", "split_scenes",
+    "DEFAULT_REFS_SOURCE", "ingest_reference_sets",
 ]

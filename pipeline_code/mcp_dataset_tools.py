@@ -52,7 +52,37 @@ def build_tools(ok: Envelope, error: Envelope) -> dict[str, tuple[str, Any, dict
             return error(f"pair ingest failed: {exc}")
         return ok(report)
 
+    def ingest_reference_sets(args: dict[str, Any]) -> Any:
+        try:
+            report = dataset_ops.ingest_reference_sets(
+                str(args.get("slug") or ""), str(args.get("targets_dir") or ""),
+                str(args.get("refs_dir") or ""),
+                source=str(args.get("source") or dataset_ops.DEFAULT_REFS_SOURCE),
+            )
+        except dataset_ops.DatasetOpError as exc:
+            return error(f"reference ingest failed: {exc}")
+        return ok(report)
+
     return {
+        "cull_ingest_reference_sets": (
+            "Queue target videos with ordered references (image, video, audio; at "
+            "most 12) for video_ref datasets. refs_dir holds one sub-folder per "
+            "target stem; its files in file-name order are the references, and a "
+            "video named '<x>.visual.<ext>' is visual-only. Nothing is guessed: a "
+            "target without a folder (or the reverse) is returned as unmatched.",
+            ingest_reference_sets,
+            {
+                "type": "object",
+                "properties": {
+                    "slug": {"type": "string"},
+                    "targets_dir": {"type": "string"},
+                    "refs_dir": {"type": "string"},
+                    "source": {"type": "string"},
+                },
+                "required": ["slug", "targets_dir", "refs_dir"],
+                "additionalProperties": False,
+            },
+        ),
         "cull_list_caption_profiles": (
             "List per-model caption profiles: writing style, sidecar layout, "
             "token limit and trigger-word handling. A listed profile is a "

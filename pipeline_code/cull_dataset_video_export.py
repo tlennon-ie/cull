@@ -15,6 +15,12 @@ written to ``cull-derivations.json`` beside the manifest.
 
 Captions go through the same profile / provenance / scraped-prompt checks as
 images (:mod:`cull_dataset_export`).
+
+``kind="video_ref"`` exports only the clips that carry a reference set
+(:mod:`reference_sets`): each ordered reference is copied to
+``refs/<id>_<n>.<ext>`` and listed in the item's ``references``. A video
+reference marked visual-only, or one with no audio stream, gets
+``audio_path: null``. A missing reference file is an export error.
 """
 from __future__ import annotations
 
@@ -29,6 +35,7 @@ import clip_rules
 import cull_dataset as cd
 import cull_dataset_export as cde
 import media_probe
+import reference_sets
 from caption_profiles import CaptionProfile
 from clip_rules import ClipRule
 from media_probe import MediaInfo
@@ -37,6 +44,7 @@ from pipeline_logging import get_logger
 logger = get_logger(__name__)
 
 KIND: str = "video"
+REF_KIND: str = "video_ref"
 DERIVATIONS_NAME: str = "cull-derivations.json"
 NO_RULE: str = "none"
 # Warn when conforming cut more than this many seconds the caption may describe.
@@ -125,6 +133,51 @@ def _write_clip(out_dir: Path, clip: _Clip) -> tuple[dict[str, Any], dict[str, A
     return item, record
 
 
+def _check_references(planned: Sequence[Any]) -> dict[str, reference_sets.ReferenceSet]:
+    """The reference set of every planned item, or raise naming the offenders."""
+    sets: dict[str, reference_sets.ReferenceSet] = {}
+    invalid: dict[str, str] = {}
+    for item in planned:
+        try:
+            found = reference_sets.read_refs(item.sample.image_path)
+        except reference_sets.ReferenceSetError as exc:
+            invalid[item.item_id] = str(exc)
+            continue
+        if found is None:
+            invalid[item.item_id] = "has no reference set"
+        elif found.missing:
+            invalid[item.item_id] = "missing " + ", ".join(p.name for p in found.missing)
+        else:
+            sets[item.item_id] = found
+    if invalid:
+        error = cde._fail(
+            "have an invalid or incomplete reference set", [
+                p for p in planned if p.item_id in invalid])
+        detail = "\n".join(f"  {item_id}: {why}" for item_id, why in sorted(invalid.items()))
+        raise cd.DatasetContractError(f"{error}\n{detail}", error.item_ids)
+    return sets
+
+
+def _write_references(
+    out_dir: Path, item_id: str, refs: reference_sets.ReferenceSet,
+) -> list[dict[str, Any]]:
+    """Copy an item's references into ``refs/`` and return their manifest entries."""
+    import shutil
+
+    (out_dir / cd.REFS_DIR).mkdir(parents=True, exist_ok=True)
+    entries: list[dict[str, Any]] = []
+    for index, ref in enumerate(refs.references, start=1):
+        rel = f"{cd.REFS_DIR}/{item_id}_{index}{ref.source_ext}"
+        shutil.copyfile(ref.path, out_dir / rel)
+        entry: dict[str, Any] = {"type": ref.type, "path": rel}
+        if ref.type == "video":
+            info = media_probe.probe(out_dir / rel)
+            if ref.visual_only or info is None or not info.has_audio:
+                entry["audio_path"] = None
+        entries.append(entry)
+    return entries
+
+
 def _clip_warnings(clips: Sequence[_Clip], rule: ClipRule | None) -> list[cd.Issue]:
     warnings: list[cd.Issue] = []
     for clip in clips:
@@ -151,8 +204,10 @@ def write_video_export(
     clip_rule: str | None = None,
     max_frames: int | None = None,
     min_frames: int | None = None,
+    kind: str = KIND,
 ) -> dict[str, Any]:
-    """Write a ``kind="video"`` export of the video ``samples`` into ``out_dir``.
+    """Write a ``kind="video"`` (or ``"video_ref"``) export of the video
+    ``samples`` into ``out_dir``.
 
     Raises:
         cull_dataset.DatasetContractError: ffprobe missing, unknown
@@ -167,11 +222,14 @@ def write_video_export(
             "install ffmpeg (both tools) and retry")
     rule = resolve_rule(profile, clip_rule)
     videos = [s for s in samples if s.is_video]
+    if kind == REF_KIND:
+        videos = [s for s in videos if reference_sets.is_ref_set(s.image_path)]
     planned = cde._plan(videos, profile, trigger_word, train_val_split)
     if not planned:
         raise cd.DatasetContractError(
-            f"nothing to export: no {KIND} items in the selected KEPT categories")
+            f"nothing to export: no {kind} items in the selected KEPT categories")
     caption_warnings = cde._check_plan(planned, profile, trigger_word, allow_source_prompts)
+    ref_sets = _check_references(planned) if kind == REF_KIND else {}
 
     outcomes = [(p, _plan_clip(p, rule, max_frames, min_frames)) for p in planned]
     clips = [o for _, o in outcomes if isinstance(o, _Clip)]
@@ -182,21 +240,24 @@ def write_video_export(
     out_dir.mkdir(parents=True, exist_ok=True)
     written = [_write_clip(out_dir, clip) for clip in clips]
     items = [item for item, _ in written]
+    for item in items:
+        if item["id"] in ref_sets:
+            item["references"] = _write_references(out_dir, item["id"], ref_sets[item["id"]])
     derivations = {item["id"]: record for item, record in written}
     (out_dir / DERIVATIONS_NAME).write_text(
         json.dumps(dict(sorted(derivations.items())), ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8", newline="\n")
     manifest = cd.build_manifest(
-        kind=KIND, caption_profile=profile.id, trigger_word=trigger_word, items=items)
+        kind=kind, caption_profile=profile.id, trigger_word=trigger_word, items=items)
     report = cd.finalize_export(out_dir, manifest)
     manifest_path = out_dir / cd.MANIFEST_NAME
     warnings = [*caption_warnings, *_clip_warnings(clips, rule), *report.warnings]
     logger.info("wrote %d %s item(s) -> %s (%d rejected)",
-                len(items), KIND, out_dir, len(rejected))
+                len(items), kind, out_dir, len(rejected))
 
     return {
         "sample_count": len(items),
-        "kind": KIND,
+        "kind": kind,
         "caption_profile": profile.id,
         "trigger_word": trigger_word,
         "clip_rule": rule.id if rule else NO_RULE,
@@ -207,6 +268,7 @@ def write_video_export(
             Counter(c.planned.caption_source for c in clips).items())),
         "methods": dict(sorted(Counter(r["method"] for r in derivations.values()).items())),
         "with_audio": sum(1 for item in items if item.get("has_audio")),
+        "reference_count": sum(len(item["references"]) for item in items),
         "rejected": [
             {"id": p.item_id, "item": p.origin, "reason": reason} for p, reason in rejected
         ],
@@ -215,4 +277,4 @@ def write_video_export(
     }
 
 
-__all__ = ["KIND", "DERIVATIONS_NAME", "NO_RULE", "resolve_rule", "write_video_export"]
+__all__ = ["KIND", "REF_KIND", "DERIVATIONS_NAME", "NO_RULE", "resolve_rule", "write_video_export"]
