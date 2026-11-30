@@ -7,8 +7,8 @@ export. Long steps run on one background thread at a time and are polled.
 
 Logic lives in :mod:`dataset_ops`; this module only validates input and maps
 errors to fixed text (detail goes to the server log). Folder paths are local
-paths typed by the person at the dashboard; ingest only reads them and never
-follows symlinks.
+paths typed by the person at the dashboard; ingest only reads them, never
+follows symlinks, and is refused for callers that are not on this machine.
 """
 from __future__ import annotations
 
@@ -55,6 +55,20 @@ def _known(slug: str) -> bool:
     return bool(job_config.JOB_SLUG_RE.match(slug)) and job_config.get_job(slug) is not None
 
 
+def _local_only():
+    """Refuse callers that are not on this machine.
+
+    The ingest endpoints read a folder path the caller names, so on a
+    dashboard bound to the LAN they would let another machine copy this
+    machine's files into the library. Same rule as the cookie and gist
+    endpoints: loopback only, whatever proxy or API key is in front.
+    """
+    addr = (request.remote_addr or "").strip()
+    if addr in ("127.0.0.1", "::1") or addr.startswith("::ffff:127."):
+        return None
+    return _fail("this action is only available from the machine running cull", 403)
+
+
 def _body() -> dict[str, Any] | None:
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else None
@@ -86,6 +100,9 @@ def _summary(report: dict[str, Any]) -> dict[str, Any]:
 
 @bp.route("/api/jobs/<slug>/ingest/audio", methods=["POST"])
 def ingest_audio(slug: str):
+    refused = _local_only()
+    if refused is not None:
+        return refused
     if not _known(slug):
         return _fail("unknown job", 404)
     data = _body() or {}
@@ -103,6 +120,9 @@ def ingest_audio(slug: str):
 
 @bp.route("/api/jobs/<slug>/ingest/pairs", methods=["POST"])
 def ingest_pairs(slug: str):
+    refused = _local_only()
+    if refused is not None:
+        return refused
     if not _known(slug):
         return _fail("unknown job", 404)
     data = _body() or {}
@@ -123,6 +143,9 @@ def ingest_pairs(slug: str):
 
 @bp.route("/api/jobs/<slug>/ingest/refs", methods=["POST"])
 def ingest_refs(slug: str):
+    refused = _local_only()
+    if refused is not None:
+        return refused
     if not _known(slug):
         return _fail("unknown job", 404)
     data = _body() or {}

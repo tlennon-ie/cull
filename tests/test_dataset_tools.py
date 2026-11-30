@@ -295,3 +295,17 @@ def test_mcp_prep_tools(tmp_path) -> None:
     assert mcp_server.is_error_result(mcp_server.dispatch(
         "cull_split_audio", {"input": str(tmp_path / "x.wav"),
                              "out_dir": str(tmp_path / "o"), "noise_db": "loud"})) is True
+
+
+@pytest.mark.parametrize("tail", ["ingest/audio", "ingest/pairs", "ingest/refs"])
+@pytest.mark.parametrize("addr", ["192.168.1.20", "10.0.0.5", "::ffff:192.168.1.20", ""])
+def test_folder_ingest_is_refused_for_other_machines(client, tail, addr) -> None:
+    c, ops, tmp = client
+    _wav(tmp / "in" / "a.wav")
+    body = {"input_dir": str(tmp / "in"), "targets_dir": str(tmp / "in"),
+            "control_dirs": [str(tmp / "in")], "refs_dir": str(tmp / "in")}
+
+    response = c.post(_url(tail), json=body, environ_base={"REMOTE_ADDR": addr})
+
+    assert response.status_code == 403
+    assert ops.audio_tracks(SLUG)["track_count"] == 0
