@@ -151,6 +151,13 @@ The MCP server never spawns the supervisor — the dashboard owns that subproces
 | `cull_ingest_edit_pairs` | `slug`, `targets_dir`, `control_dirs[]` (control_1 first), `source?` | `{ingested_count, unmatched[], ambiguous[], skipped[], queue_dir}` — pairs by identical stem only |
 | `cull_ingest_reference_sets` | `slug`, `targets_dir`, `refs_dir` (one sub-folder per target stem; files in name order; `<x>.visual.mp4` = visual-only), `source?` | `{ingested[], unmatched[], skipped[], queue_dir}` — ordered references for `video_ref` datasets, max 12 per target |
 | `cull_ingest_audio` | `slug`, `input_dir`, `role?` (`music`\|`speech`), `source?` | `{ingested[], duplicates[], failed[], library_dir}` — audio library for `music` / `speech` exports; lyrics, BPM, key, language only from the user's sidecar files |
+| `cull_audio_env_check` | — | `{python, models{}, gpu, tools{}}` — which audio tools can run and why not. Call first |
+| `cull_audio_analyze` | `slug`, `redo?` | `{analyzed, proposed, failed[]}` — BPM / key proposals from signal analysis (no GPU); BPM may be half or double, key is an estimate |
+| `cull_audio_caption` | `slug`, `tasks?` (`caption`\|`tags`\|`lyrics`), `redo?` | `{captioned, proposed, failed[]}` — music-model proposals; about 19 GB of free GPU, refuses when busy. Ask the user first |
+| `cull_audio_lyrics` | `slug`, `engine?` (`qwen`\|`moss`\|`both`), `separate?`, `redo?` | one report per engine — sung-lyric proposals; never adds section tags. GPU; ask first |
+| `cull_audio_transcribe` | `slug`, `language?`, `redo?` | `{transcribed, proposed, failed[], method}` — speech transcript proposals. GPU; ask first |
+| `cull_audio_speakers` | `slug` | clips whose voice may differ or change. Not diarization; an unflagged clip is NOT verified single-speaker |
+| `cull_audio_review` | `slug`, `role?` | `{track_count, open_count, tracks[]}` — values, their sources and open proposals. Accepting / rejecting is the user's decision (dashboard or CLI); no tool does it |
 | `cull_validate_dataset` | `export_dir`, `check_hashes?` (default true) | `{ok, kind, item_count, errors[], warnings[]}` for a `cull-dataset` v1 export |
 | `cull_export_hf` | `slug`, `repo` (namespace/name), `private?` (default true) | `{uploaded, repo, url}` — requires `HF_TOKEN` in the environment |
 

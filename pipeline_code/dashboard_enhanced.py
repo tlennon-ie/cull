@@ -126,6 +126,7 @@ import phash_dedup
 import caption_provenance
 import cull_dataset
 import cull_dataset_export
+import audio_review_api
 import dataset_ops
 import export_options
 import export_profiles
@@ -11898,6 +11899,7 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
       </div>
     </section>
 
+<!--AUDIO_REVIEW_SECTION-->
     <!-- ERRORS (job-scoped) -->
     <section x-show="view === 'job' && active === 'errors'" class="card rounded-xl p-5">
       <div class="flex items-start justify-between mb-3 gap-3">
@@ -12273,6 +12275,7 @@ function dashboard() {
       {id:'stats',        label:'Stats',       hint:'Leaderboards + per-source analytics'},
       {id:'duplicates',   label:'Duplicates',  hint:'Perceptual-hash near-duplicate scan'},
       {id:'export',       label:'Export',      hint:'Pack kept images into a training-ready folder'},
+      /*AUDIO_REVIEW_TAB*/
       {id:'scrapers',     label:'Scrapers',    hint:'Enable / disable sources for THIS job'},
       {id:'vision',       label:'Vision',      hint:'This job\'s captioning + scoring; test a worker end-to-end'},
       {id:'jobSettings',  label:'Job Settings',hint:'Topic, categories, media types, and every override'},
@@ -12443,6 +12446,7 @@ function dashboard() {
     schedules: { loading: false, rows: [], actions: [], error: '',
                  form: { slug: '', cadence: '@daily', action: 'scrape', enabled: true } },
     visionHealth: { loading: false, probes: {}, fleet: [], error: '' },
+    /*AUDIO_REVIEW_JS*/
     notify(message, type = 'info', timeout) {
       const id = ++this._toastSeq;
       if (timeout === undefined) timeout = (type === 'error') ? 6500 : 3800;
@@ -15001,6 +15005,7 @@ function dashboard() {
       // user-driven because filter state shouldn't be clobbered on poll.
       this.$watch('active', (tab) => {
         if (tab === 'stats') this.loadStats();
+        if (tab === 'audio') this.loadAudioReview();
         if (tab === 'gstats') this.loadGlobalStats();
         if (tab === 'globalGallery' && this.globalGallery.items.length === 0 && !this.globalGalleryLoading) {
           // Ensure jobsList is loaded so the multi-select can render its chips.
@@ -16062,6 +16067,16 @@ function dashboard() {
 </body>
 </html>
 """
+
+# The audio review surface lives in its own module (endpoints + markup + Alpine
+# methods); only the splice points are here.
+HTML_TEMPLATE = (
+    HTML_TEMPLATE
+    .replace("<!--AUDIO_REVIEW_SECTION-->", audio_review_api.SECTION_HTML)
+    .replace("/*AUDIO_REVIEW_TAB*/", audio_review_api.TAB_JS)
+    .replace("/*AUDIO_REVIEW_JS*/", audio_review_api.ALPINE_JS)
+)
+app.register_blueprint(audio_review_api.bp)
 
 
 @app.route("/")

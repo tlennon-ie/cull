@@ -22,6 +22,7 @@ answers go.
 """
 from __future__ import annotations
 
+import math
 import os
 from dataclasses import replace
 from pathlib import Path
@@ -104,6 +105,23 @@ def _write_text(audio: Path, text: str, source: str, model: str | None) -> None:
         source=source, model=model, reviewed=True))
 
 
+def _bpm(value: Any) -> float:
+    """A finite, positive tempo (``nan`` / ``inf`` would corrupt the record)."""
+    try:
+        bpm = float(value)
+    except (TypeError, ValueError):
+        raise EnrichError("bpm must be a number") from None
+    if not math.isfinite(bpm) or bpm <= 0:
+        raise EnrichError("bpm must be a positive number")
+    return bpm
+
+
+def fields_for(role: str) -> tuple[str, ...]:
+    """The fields a track of ``role`` can carry."""
+    return ("transcript",) if role == "speech" else tuple(
+        f for f in FIELDS if f != "transcript")
+
+
 def accept(
     audio: Path, field: str, *, method: str | None = None, edited_value: Any = None,
 ) -> TrackRecord:
@@ -126,7 +144,7 @@ def accept(
     elif field == "lyrics":
         changes.update(lyrics=str(value).strip(), instrumental=False)
     elif field == "bpm":
-        changes["bpm"] = float(value)
+        changes["bpm"] = _bpm(value)
     else:
         changes[field] = str(value).strip()
     sources = {**record.sources, field: source}
@@ -141,6 +159,38 @@ def reject(audio: Path, field: str, *, method: str | None = None) -> TrackRecord
     chosen = _find(record, field, method)
     updated = replace(record, proposals=_set_status(record, field, chosen, REJECTED))
     audio_library.write_record(audio, updated)
+    return updated
+
+
+def set_value(audio: Path, field: str, value: Any) -> TrackRecord:
+    """Set (or, with an empty value, clear) a field by hand. Recorded as human."""
+    if field not in FIELDS:
+        raise EnrichError(f"unknown field {field!r}; choose from {list(FIELDS)}")
+    record = _record(audio)
+    if field not in fields_for(record.role):
+        raise EnrichError(f"a {record.role} track has no {field!r} field")
+    text = "" if value is None else str(value).strip()
+    sources = {k: v for k, v in record.sources.items() if k != field}
+    if text:
+        sources[field] = EDITED
+    changes: dict[str, Any] = {"sources": sources}
+    if field in TEXT_FIELDS:
+        pass  # the sidecar is written after the record, below
+    elif field == "lyrics":
+        instrumental = text == INSTRUMENTAL
+        changes.update(lyrics=None if (instrumental or not text) else text,
+                       instrumental=instrumental)
+    elif field == "bpm":
+        changes["bpm"] = _bpm(text) if text else None
+    else:
+        changes[field] = text or None
+    updated = replace(record, **changes)
+    audio_library.write_record(audio, updated)
+    if field in TEXT_FIELDS and text:
+        _write_text(audio, text, "human", None)
+    elif field in TEXT_FIELDS:
+        audio.with_suffix(".txt").unlink(missing_ok=True)
+        caption_provenance.provenance_path(audio).unlink(missing_ok=True)
     return updated
 
 
@@ -168,8 +218,18 @@ def _has_value(track: Track, field: str) -> bool:
     return getattr(track.record, field, None) not in (None, "")
 
 
-def _targets(tracks: Iterable[Track], fields: Iterable[str], redo: bool) -> list[Track]:
-    """Tracks missing at least one of ``fields`` (all tracks when ``redo``)."""
+def _targets(
+    tracks: Iterable[Track], fields: Iterable[str], redo: bool,
+    only: Iterable[Path] | None = None,
+) -> list[Track]:
+    """Tracks missing at least one of ``fields`` (all tracks when ``redo``).
+
+    ``only`` restricts the run to those audio files and always re-runs them
+    (a person asked for exactly these).
+    """
+    if only is not None:
+        chosen = {Path(p).resolve() for p in only}
+        return [t for t in tracks if t.path.resolve() in chosen]
     wanted = list(fields)
     return [t for t in tracks if redo or any(not _has_value(t, f) for f in wanted)]
 
@@ -184,9 +244,13 @@ def looks_like_a_loop(text: str) -> bool:
     return len(words) >= _LOOP_MIN_WORDS and len(set(words)) / len(words) < _LOOP_DISTINCT_RATIO
 
 
-def analyze_library(slug: str, *, role: str = "music", redo: bool = False) -> dict[str, Any]:
+def analyze_library(
+    slug: str, *, role: str = "music", redo: bool = False,
+    only: Iterable[Path] | None = None,
+) -> dict[str, Any]:
     """Propose BPM and key from signal analysis (no model). Estimates only."""
-    tracks = _targets(audio_library.iter_tracks(slug, role=role), ("bpm", "keyscale"), redo)
+    tracks = _targets(audio_library.iter_tracks(slug, role=role), ("bpm", "keyscale"), redo,
+                      only)
     if not tracks:
         return {"analyzed": 0, "proposed": 0, "failed": []}
     result = audio_runtime.run_tool("analyze", {"files": [str(t.path) for t in tracks]})
@@ -213,7 +277,7 @@ def analyze_library(slug: str, *, role: str = "music", redo: bool = False) -> di
 
 def caption_library(
     slug: str, *, tasks: tuple[str, ...] = ("caption", "tags"), redo: bool = False,
-    max_seconds: float | None = None,
+    max_seconds: float | None = None, only: Iterable[Path] | None = None,
 ) -> dict[str, Any]:
     """Propose music descriptions / tags (and optionally lyrics) with the
     configured music model. Its answers are stored unchanged for review."""
@@ -223,7 +287,7 @@ def caption_library(
         raise EnrichError(f"unknown task(s) {unknown}; choose from {sorted(field_of)}")
     model = audio_runtime.require_model("music")
     tracks = _targets(audio_library.iter_tracks(slug, role="music"),
-                      [field_of[t] for t in tasks], redo)
+                      [field_of[t] for t in tasks], redo, only)
     if not tracks:
         return {"captioned": 0, "proposed": 0, "failed": []}
     payload: dict[str, Any] = {"model": str(model), "tasks": list(tasks),
@@ -263,6 +327,7 @@ def _separated(tracks: list[Track], work_dir: Path) -> dict[str, str]:
 def transcribe_library(
     slug: str, *, role: str = "speech", redo: bool = False, separate: bool = False,
     language: str | None = None, work_dir: Path | None = None,
+    only: Iterable[Path] | None = None,
 ) -> dict[str, Any]:
     """Propose transcripts (speech) or sung lyrics (music) with the ASR model.
 
@@ -271,7 +336,7 @@ def transcribe_library(
     """
     field = "transcript" if role == "speech" else "lyrics"
     model = audio_runtime.require_model("asr")
-    tracks = _targets(audio_library.iter_tracks(slug, role=role), (field,), redo)
+    tracks = _targets(audio_library.iter_tracks(slug, role=role), (field,), redo, only)
     if not tracks:
         return {"transcribed": 0, "proposed": 0, "failed": []}
     inputs = {str(t.path): str(t.path) for t in tracks}
@@ -301,7 +366,7 @@ def transcribe_library(
 
 def lyrics_library(
     slug: str, *, engine: str = "qwen", redo: bool = False, separate: bool = False,
-    work_dir: Path | None = None,
+    work_dir: Path | None = None, only: Iterable[Path] | None = None,
 ) -> dict[str, Any]:
     """Propose sung lyrics with the chosen engine; ``both`` stores one proposal
     from each so they can be compared side by side."""
@@ -311,14 +376,16 @@ def lyrics_library(
     if engine in ("qwen", "both"):
         report["qwen"] = transcribe_library(
             slug, role="music", redo=redo or engine == "both", separate=separate,
-            work_dir=work_dir)
+            work_dir=work_dir, only=only)
     if engine in ("moss", "both"):
-        report["moss"] = caption_library(slug, tasks=("lyrics",), redo=redo or engine == "both")
+        report["moss"] = caption_library(
+            slug, tasks=("lyrics",), redo=redo or engine == "both", only=only)
     return report
 
 
 __all__ = [
     "FIELDS", "LYRIC_ENGINES", "INSTRUMENTAL", "EnrichError", "propose", "accept", "reject",
+    "set_value", "fields_for",
     "open_proposals", "looks_like_a_loop", "analyze_library", "caption_library",
     "transcribe_library", "lyrics_library",
 ]

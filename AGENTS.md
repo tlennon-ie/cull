@@ -330,18 +330,40 @@ local paths in `.env` (`CULL_AUDIO_MODEL_MUSIC`, `_ASR`, `_SEPARATOR`,
   lyrics. `both` stores one proposal per engine for side-by-side review;
   `--separate` isolates vocals first. No engine adds section tags and cull
   never invents them. A transcription that is mostly one repeated phrase is
-  flagged "LIKELY A DECODING LOOP".
-- `cull audio transcribe --job S [--language L]` — speech transcripts.
+  flagged "LIKELY A DECODING LOOP". Measured on three songs with reference
+  lyrics (484 words): the ASR model had a 41.5% word error rate on the full
+  mix and 41.1% on separated vocals (separation did not help); the music
+  model looped or returned nothing. Treat every lyric proposal as a draft.
+- `cull audio transcribe --job S [--language L]` — speech transcripts. The
+  engine follows the model folder's `config.json`: `qwen3_asr` (Qwen3-ASR) or
+  `granite_speech` (Granite speech, reports no language). Anything else is
+  refused, never substituted.
 - `cull audio speakers --job S` — flags speech clips whose voice may differ
   from the set or changes within the clip. It is not diarization, can miss
-  overlapping voices, and never verifies a clip as single-speaker; thresholds
-  are uncalibrated defaults (`--clip-threshold`, `--window-threshold`).
+  overlapping voices, and never verifies a clip as single-speaker. The model
+  is a wespeaker `.onnx` or a speechbrain ECAPA `.ckpt` (needs `speechbrain`
+  in the audio environment). Default thresholds (0.75 clip, 0.15 within-clip;
+  `--clip-threshold`, `--window-threshold`) were calibrated with wespeaker on
+  ONE narrator (30 chapters, 4307 ten-second clips): no narrator clip and no
+  unrelated singer was misjudged, but a similar-sounding voice passed for
+  42% of its clips. Recalibrate for other voices, clip lengths or the ECAPA
+  model.
 - `cull audio proposals --job S` — everything waiting for a decision, with
   the method and model that produced each value.
 - `cull audio accept|reject --job S --track <source>/<file> --field F
   [--method M] [--value EDITED]` — a PERSON's decision. Do not accept on the
   user's behalf unless they tell you to. An edited value is recorded as
   human. A field nothing produced stays empty.
+- **Dashboard → job → Audio** is the same review with a player: play each
+  track, edit description / tags / transcript / lyrics / BPM / key, see what
+  produced each value, accept (optionally edited) or reject a proposal, and
+  Redo one field of one track. Its endpoints and markup live in
+  [`audio_review_api.py`](pipeline_code/audio_review_api.py); the logic is in
+  `dataset_ops` (`audio_tracks`, `audio_set_field`, `audio_redo`).
+- MCP: `cull_audio_env_check`, `cull_audio_analyze`, `cull_audio_caption`,
+  `cull_audio_lyrics`, `cull_audio_transcribe`, `cull_audio_speakers` and
+  `cull_audio_review` (read-only list). There is deliberately no MCP tool
+  that accepts or rejects.
 
 #### `cull audio split --input FILE_OR_DIR --out DIR [--noise-db N] [--min-silence S] [--min-seconds S] [--max-seconds S] [--pad S] [--json]`
 

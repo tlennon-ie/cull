@@ -371,7 +371,8 @@ def audio_lyrics(
     separated vocals. Stems are written under ``<data>/derived/<slug>/vocals``."""
     import audio_enrich
     job = _require_job(slug)
-    work = paths.base_dir() / "derived" / job.slug / "vocals"
+    import uuid
+    work = paths.base_dir() / "derived" / job.slug / "vocals" / uuid.uuid4().hex[:8]
     return {"slug": job.slug, **_audio_call(
         audio_enrich.lyrics_library, job.slug, engine=engine, redo=redo,
         separate=separate, work_dir=work if separate else None)}
@@ -417,9 +418,17 @@ def _library_track(slug: str, track: str) -> Path:
     """Resolve ``<source>/<file>`` inside ``slug``'s audio library (no escapes)."""
     import audio_library
     root = audio_library.library_dir(slug).resolve()
-    candidate = (root / track).resolve()
-    if root not in candidate.parents or not candidate.is_file():
-        raise DatasetOpError("track must be '<source>/<file>' inside the job's audio library")
+    problem = DatasetOpError("track must be '<source>/<file>' inside the job's audio library")
+    try:
+        candidate = (root / track).resolve()
+    except (OSError, ValueError):
+        raise problem from None
+    # Exactly <library>/<source>/<audio file> with a track record: sidecars and
+    # anything deeper or elsewhere are not tracks.
+    if (candidate.parent.parent != root or not candidate.is_file()
+            or candidate.suffix.lower() not in audio_library.AUDIO_EXT
+            or audio_library.read_record(candidate) is None):
+        raise problem
     return candidate
 
 
@@ -438,6 +447,93 @@ def audio_decide(
     else:
         _audio_call(audio_enrich.reject, audio, field, method=method)
     return {"slug": job.slug, "track": track, "field": field, "decision": decision}
+
+
+def audio_set_field(slug: str, track: str, field: str, value: Any) -> dict[str, Any]:
+    """Set or clear one field by hand (recorded as human-written)."""
+    import audio_enrich
+    job = _require_job(slug)
+    _audio_call(audio_enrich.set_value, _library_track(job.slug, track), field, value)
+    return {"slug": job.slug, "track": track, "field": field}
+
+
+_REDO_FIELDS: tuple[str, ...] = ("description", "tags", "lyrics", "transcript", "bpm",
+                                 "keyscale")
+
+
+def audio_redo(
+    slug: str, track: str, field: str, *, engine: str = "qwen", separate: bool = False,
+) -> dict[str, Any]:
+    """Re-run the model or analysis for ONE field of ONE track; the result is a
+    new proposal (the accepted value is untouched)."""
+    import audio_enrich
+    import audio_library
+    job = _require_job(slug)
+    if field not in _REDO_FIELDS:
+        raise DatasetOpError(f"field must be one of {list(_REDO_FIELDS)}")
+    only = [_library_track(job.slug, track)]
+    role = audio_library.read_record(only[0]).role
+    if field not in audio_enrich.fields_for(role):
+        raise DatasetOpError(f"a {role} track has no {field!r} field")
+    if field in ("bpm", "keyscale"):
+        report = _audio_call(audio_enrich.analyze_library, job.slug, only=only)
+    elif field in ("description", "tags"):
+        task = "caption" if field == "description" else "tags"
+        report = _audio_call(audio_enrich.caption_library, job.slug, tasks=(task,), only=only)
+    elif field == "transcript":
+        report = _audio_call(audio_enrich.transcribe_library, job.slug, role="speech",
+                             only=only)
+    else:
+        import shutil
+        import uuid
+        work = paths.base_dir() / "derived" / job.slug / "vocals" / uuid.uuid4().hex[:8]
+        try:
+            report = _audio_call(
+                audio_enrich.lyrics_library, job.slug, engine=engine, separate=separate,
+                work_dir=work if separate else None, only=only)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)  # stems are only an ASR input
+    return {"slug": job.slug, "track": track, "field": field, **report}
+
+
+def audio_tracks(slug: str, *, role: str | None = None) -> dict[str, Any]:
+    """Every track of a job's audio library with its values, where each value
+    came from, and the proposals waiting for a decision (for review)."""
+    import audio_library
+    job = _require_job(slug)
+    rows = []
+    for item in audio_library.iter_tracks(job.slug, role=role):
+        record = item.record
+        text_field = "transcript" if record.role == "speech" else "description"
+        values = {text_field: item.text or None, "tags": record.tags,
+                  "lyrics": "[Instrumental]" if record.instrumental else record.lyrics,
+                  "bpm": record.bpm, "keyscale": record.keyscale}
+        if record.role == "speech":
+            values = {"transcript": values["transcript"]}
+        import caption_provenance
+        provenance = caption_provenance.read_provenance(item.path)
+        sources = dict(record.sources)
+        if item.text and text_field not in sources:
+            sources[text_field] = provenance.source if provenance else "unknown"
+        rows.append({
+            "track": f"{item.source}/{item.path.name}", "role": record.role,
+            "values": values, "sources": sources,
+            "reviewed": bool(provenance and provenance.reviewed),
+            "quality_flags": list(record.quality_flags),
+            "proposals": {
+                name: [e for e in entries if e.get("status") == "proposed"]
+                for name, entries in record.proposals.items()
+                if any(e.get("status") == "proposed" for e in entries)
+            },
+        })
+    return {"slug": job.slug, "track_count": len(rows),
+            "open_count": sum(len(v) for r in rows for v in r["proposals"].values()),
+            "tracks": rows}
+
+
+def audio_track_path(slug: str, track: str) -> Path:
+    """The audio file of ``track`` (validated to be inside the job's library)."""
+    return _library_track(_require_job(slug).slug, track)
 
 
 _AUDIO_SUFFIXES: tuple[str, ...] = (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".opus", ".aac")
@@ -545,5 +641,6 @@ __all__ = [
     "recaption_job", "ingest_edit_pairs", "pair_info", "pair_manually", "split_scenes",
     "DEFAULT_REFS_SOURCE", "ingest_reference_sets", "ingest_audio", "split_audio",
     "audio_env_check", "audio_analyze", "audio_caption", "audio_transcribe", "audio_lyrics",
-    "audio_speakers", "audio_proposals", "audio_decide",
+    "audio_speakers", "audio_proposals", "audio_decide", "audio_set_field", "audio_redo",
+    "audio_tracks", "audio_track_path",
 ]

@@ -372,9 +372,12 @@ def ingest_folder(
 def _walk(root: Path) -> Iterator[Track]:
     if not root.is_dir():
         return
-    for source_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+    # Symlinks are never followed: a linked folder or file is not library content.
+    for source_dir in sorted(p for p in root.iterdir()
+                             if p.is_dir() and not p.is_symlink()):
         for audio in sorted(p for p in source_dir.iterdir()
-                            if p.is_file() and p.suffix.lower() in AUDIO_EXT):
+                            if p.is_file() and not p.is_symlink()
+                            and p.suffix.lower() in AUDIO_EXT):
             record = read_record(audio)
             if record is not None:
                 yield Track(path=audio, record=record, source=source_dir.name)
