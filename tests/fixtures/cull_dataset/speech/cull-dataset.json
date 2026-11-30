@@ -1,0 +1,24 @@
+{
+  "format": "cull-dataset",
+  "version": 1,
+  "kind": "speech",
+  "caption_profile": "transcript",
+  "trigger_word": "",
+  "items": [
+    {
+      "id": "utt_a",
+      "split": "train",
+      "target": "data/utt_a.wav",
+      "caption_file": "data/utt_a.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "84a9d19f473ff7ee3c141ff5765976c800f33b034eaded96effba0e0c220bb56",
+      "caption_source": "human",
+      "reviewed": true,
+      "duration_s": 0.25,
+      "sample_rate": 16000,
+      "channels": 1,
+      "language": "en"
+    }
+  ]
+}

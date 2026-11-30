@@ -1,0 +1,48 @@
+{
+  "format": "cull-dataset",
+  "version": 1,
+  "kind": "image",
+  "caption_profile": "plain",
+  "trigger_word": "cullfx",
+  "items": [
+    {
+      "id": "img_a",
+      "split": "train",
+      "target": "data/img_a.png",
+      "caption_file": "data/img_a.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "64378bdd758dfef9a7754db561610bb7c9b4fd57f838c53dfe67bba23830e996",
+      "caption_source": "human",
+      "reviewed": true,
+      "width": 32,
+      "height": 32
+    },
+    {
+      "id": "img_b",
+      "split": "train",
+      "target": "data/img_b.png",
+      "caption_file": "data/img_b.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "218cd7c628b7e4638f3d79187723a6a8da00a93ac20cf965debea2cb2d814f09",
+      "caption_source": "human",
+      "reviewed": true,
+      "width": 32,
+      "height": 32
+    },
+    {
+      "id": "img_c",
+      "split": "val",
+      "target": "val/data/img_c.png",
+      "caption_file": "val/data/img_c.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "db91ffd796a1327e747161e1f2e01d450d63d2fd6e405d67c013863dee862bf3",
+      "caption_source": "human",
+      "reviewed": true,
+      "width": 32,
+      "height": 32
+    }
+  ]
+}

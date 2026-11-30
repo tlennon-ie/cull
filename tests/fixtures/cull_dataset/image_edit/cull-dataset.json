@@ -1,0 +1,24 @@
+{
+  "format": "cull-dataset",
+  "version": 1,
+  "kind": "image_edit",
+  "caption_profile": "plain",
+  "trigger_word": "cullfx",
+  "items": [
+    {
+      "id": "edit_a",
+      "split": "train",
+      "target": "data/edit_a.png",
+      "caption_file": "data/edit_a.txt",
+      "controls": [
+        "control_1/edit_a.png"
+      ],
+      "references": [],
+      "sha256": "91de23295f994b02c59106bcdcc39bfc66924a0c84ada30d089034027e84afb4",
+      "caption_source": "human",
+      "reviewed": true,
+      "width": 32,
+      "height": 32
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "format": "cull-dataset",
+  "version": 1,
+  "kind": "music",
+  "caption_profile": "ace_step_15",
+  "trigger_word": "cullfx",
+  "items": [
+    {
+      "id": "song_a",
+      "split": "train",
+      "target": "data/song_a.wav",
+      "caption_file": "data/song_a.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "4d154d33e017191a354c38e2e6333f7a052aeac3da6e6bf3fe887a2883d71f87",
+      "caption_source": "human",
+      "reviewed": true,
+      "duration_s": 0.25,
+      "sample_rate": 16000,
+      "channels": 1
+    }
+  ]
+}

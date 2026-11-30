@@ -1,0 +1,2 @@
+# The repo-wide "data/" rule must not swallow fixture exports.
+!data/

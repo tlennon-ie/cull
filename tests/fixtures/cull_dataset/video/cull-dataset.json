@@ -1,0 +1,26 @@
+{
+  "format": "cull-dataset",
+  "version": 1,
+  "kind": "video",
+  "caption_profile": "plain",
+  "trigger_word": "cullfx",
+  "items": [
+    {
+      "id": "clip_a",
+      "split": "train",
+      "target": "data/clip_a.mp4",
+      "caption_file": "data/clip_a.txt",
+      "controls": [],
+      "references": [],
+      "sha256": "d867cf91e7795a71411652b09a80a6982e0d782ba58f14487fa1df3c1d163c55",
+      "caption_source": "human",
+      "reviewed": true,
+      "width": 32,
+      "height": 32,
+      "fps": 24.0,
+      "frame_count": 73,
+      "duration_s": 3.041667,
+      "has_audio": true
+    }
+  ]
+}
