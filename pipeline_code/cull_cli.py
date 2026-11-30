@@ -28,6 +28,7 @@ Subcommands::
     cull run
     cull export <slug> --profile P --out DIR [opts] [--json] # profile export (incl. cull-dataset)
     cull export validate DIR [--no-hash] [--json]            # check a cull-dataset export
+    cull export report DIR [--clip-rule R] [--json]          # sizes, aspects, clip and caption lengths
     cull caption profiles [--kind K] [--json]                # per-model caption profiles
     cull caption run --profile P [--job SLUG] [--dry-run]    # caption sorted items in place
     cull pairs ingest --targets DIR --controls DIR [...]     # queue edit pairs
@@ -1037,6 +1038,22 @@ def cmd_export_validate(args: argparse.Namespace) -> int:
     return EXIT_OK if report.ok else EXIT_SUBPROCESS_FAIL
 
 
+def cmd_export_report(args: argparse.Namespace) -> int:
+    """Print the size / shape report of a ``cull-dataset`` export directory."""
+    import cull_dataset
+    import dataset_report
+    try:
+        report = dataset_report.report_export(args.dir, clip_rule=args.clip_rule)
+    except (cull_dataset.DatasetContractError, OSError) as exc:
+        print(f"report failed: {exc}", file=sys.stderr)
+        return EXIT_SUBPROCESS_FAIL
+    if getattr(args, "json", False):
+        _emit(report, as_json=True)
+    else:
+        print(dataset_report.render_text(report))
+    return EXIT_OK
+
+
 def cmd_export_hf(args: argparse.Namespace) -> int:
     """Push the job's curated set to a private HuggingFace dataset repo."""
     as_json = getattr(args, "json", False)
@@ -1354,6 +1371,16 @@ def _dispatch_export_subcommand(rest: list[str]) -> int | None:
     if head == "validate":
         args = _build_export_validate_parser().parse_args(tail)
         return cmd_export_validate(args)
+    if head == "report":
+        p = argparse.ArgumentParser(
+            prog="cull export report",
+            description="Sizes, aspect ratios, clip lengths and caption lengths of a "
+                        "cull-dataset export. Read-only; never judges item counts.")
+        p.add_argument("dir", help="Export directory containing cull-dataset.json.")
+        p.add_argument("--clip-rule", default=None,
+                       help="Check clip lengths against this frame grid (e.g. minimax_h3).")
+        _add_json_flag(p)
+        return cmd_export_report(p.parse_args(tail))
     return None
 
 
@@ -1364,7 +1391,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # own standalone parsers so they do not compete with the legacy
     # ``cull export <slug> --profile P --out D`` positional form.
     if argv_list and argv_list[0] == "export" and len(argv_list) >= 2 \
-            and argv_list[1] in ("kohya", "hf", "validate"):
+            and argv_list[1] in ("kohya", "hf", "validate", "report"):
         try:
             rc = _dispatch_export_subcommand(argv_list[1:])
         except KeyboardInterrupt:  # pragma: no cover - interactive only
