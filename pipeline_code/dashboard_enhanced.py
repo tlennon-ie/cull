@@ -8731,19 +8731,13 @@ HTML_TEMPLATE = r"""{% macro tip(body, example='') -%}
           <div class="mx-auto md:mx-0 w-full max-w-[280px]">
             <svg viewBox="0 0 220 220" width="100%" height="100%" role="img"
                  :aria-label="'Per-job classification totals — ' + (globalStatsGrandTotal() || 0) + ' total'">
-              <template x-for="s in globalStatsDonutSlices()" :key="'gd_'+s.slug">
-                <path :d="s.pathOffset(110, 110, statsHoverSlug === s.slug ? 96 : 90)"
-                      :fill="s.fill"
-                      stroke="var(--color-bg-elev)"
-                      :stroke-width="statsHoverSlug === s.slug ? 2 : 1"
-                      :opacity="statsHoverSlug && statsHoverSlug !== s.slug ? 0.35 : 1"
-                      style="cursor: pointer; transition: opacity .15s, stroke-width .15s;"
-                      @mouseenter="statsHoverSlug = s.slug" @mouseleave="statsHoverSlug = null"
-                      @click="globalStatsJob = s.slug; loadGlobalStats()"
-                      :aria-label="s.slug + ' ' + s.count + ' (' + s.pct + '%)'">
-                  <title x-text="s.slug + ' — ' + s.count.toLocaleString() + ' (' + s.pct + '%) — click to filter'"></title>
-                </path>
-              </template>
+              <!-- Slices are rendered as markup, not with x-for: a <template>
+                   inside <svg> is not an HTML template, so Alpine cannot loop
+                   it. Hover and click are delegated through data-slug. -->
+              <g x-html="globalStatsDonutPaths()"
+                 @mouseover="statsHoverSlug = $event.target.dataset.slug || null"
+                 @mouseleave="statsHoverSlug = null"
+                 @click="if ($event.target.dataset.slug) { globalStatsJob = $event.target.dataset.slug; loadGlobalStats(); }"></g>
               <circle cx="110" cy="110" r="52" fill="var(--color-bg-elev)"/>
               <text x="110" y="102" text-anchor="middle" font-size="11"
                     fill="var(--color-fg-muted)" letter-spacing="0.08em"
@@ -14247,6 +14241,18 @@ function dashboard() {
     // padding for a 1px stroke without clipping. Under the per-job filter we
     // still show one slice (that job's share of the global total) so the donut
     // stays meaningful as the user drills in.
+    globalStatsDonutPaths() {
+      const esc = (v) => String(v).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+      const hover = this.statsHoverSlug;
+      return this.globalStatsDonutSlices().map((s) => {
+        const lifted = hover === s.slug;
+        const label = esc(s.slug) + ' - ' + s.count.toLocaleString() + ' (' + s.pct + '%) - click to filter';
+        return '<path data-slug="' + esc(s.slug) + '" d="' + s.pathOffset(110, 110, lifted ? 96 : 90) + '"'
+          + ' fill="' + esc(s.fill) + '" stroke="var(--color-bg-elev)" stroke-width="' + (lifted ? 2 : 1) + '"'
+          + ' opacity="' + (hover && !lifted ? 0.35 : 1) + '" style="cursor: pointer; transition: opacity .15s;"'
+          + ' aria-label="' + label + '"><title>' + label + '</title></path>';
+      }).join('');
+    },
     globalStatsDonutSlices() {
       const map = this.stats?.by_job || {};
       const filter = this.globalStatsJob;
