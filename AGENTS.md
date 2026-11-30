@@ -297,11 +297,51 @@ cull export <slug> --profile cull-dataset --kind speech --out DIR
   BPM), never filled in. Set `"instrumental": true` when nothing is sung.
 - Speech: one line, exactly the words spoken, never a trigger word. An ASR
   transcript must be reviewed by a person before it can be exported.
-- Not built yet: captioning or tagging audio with a model, ASR, BPM/key
-  analysis, segmentation, single-speaker checks, and a review UI. Bracket has
-  no TTS trainer, so a `speech` export is `unproven` by definition.
+- Model captions, tags, lyrics, transcripts and BPM/key estimates arrive as
+  PROPOSALS that a person accepts or rejects (see "Audio models" below); only
+  accepted values are exported. Not built yet: the dashboard review UI.
+  Bracket has no TTS trainer, so a `speech` export is `unproven` by definition.
 - Quality checks (silent, mostly silent, peaks at full scale) are measured at
   ingest and surface as export warnings; no track is dropped silently.
+
+#### Audio models: `cull audio env-check | analyze | caption | lyrics | transcribe | speakers | proposals | accept | reject`
+
+Audio models never run in cull's own Python (CPU torch, transformers 5). They
+run as subprocesses in a separate **audio environment**: the dedicated one
+(`python tools/setup_audio_env.py`, several GB of packages, asks first) or
+any compatible interpreter named in `CULL_AUDIO_PYTHON`. Model locations are
+local paths in `.env` (`CULL_AUDIO_MODEL_MUSIC`, `_ASR`, `_SEPARATOR`,
+`_SPEAKER`); nothing is downloaded and the Hugging Face hub is offline.
+
+- `cull audio env-check [--json]` — START HERE. Shows the interpreter, the
+  model paths, free GPU memory, and per tool whether it is usable and why not
+  (e.g. "transformers 5.16.1 installed; this model code needs 4.57.x").
+- **GPU etiquette:** a GPU tool first checks free memory and refuses with
+  "GPU is busy" instead of competing with another job. Ask the user before a
+  GPU run; never kill another process. Each run is one process and frees the
+  GPU when it exits.
+- `cull audio analyze --job S` — BPM and key from librosa signal analysis
+  (no model). BPM is flagged "may be half or double", key is flagged as an
+  estimate with its correlation and runner-up.
+- `cull audio caption --job S [--tasks caption tags lyrics]` — music
+  description and tags from the music model (about 19 GB of GPU). Its answers
+  are stored unchanged; it can exceed length limits and get tags wrong.
+- `cull audio lyrics --job S --engine qwen|moss|both [--separate]` — sung
+  lyrics. `both` stores one proposal per engine for side-by-side review;
+  `--separate` isolates vocals first. No engine adds section tags and cull
+  never invents them. A transcription that is mostly one repeated phrase is
+  flagged "LIKELY A DECODING LOOP".
+- `cull audio transcribe --job S [--language L]` — speech transcripts.
+- `cull audio speakers --job S` — flags speech clips whose voice may differ
+  from the set or changes within the clip. It is not diarization, can miss
+  overlapping voices, and never verifies a clip as single-speaker; thresholds
+  are uncalibrated defaults (`--clip-threshold`, `--window-threshold`).
+- `cull audio proposals --job S` — everything waiting for a decision, with
+  the method and model that produced each value.
+- `cull audio accept|reject --job S --track <source>/<file> --field F
+  [--method M] [--value EDITED]` — a PERSON's decision. Do not accept on the
+  user's behalf unless they tell you to. An edited value is recorded as
+  human. A field nothing produced stays empty.
 
 #### `cull audio split --input FILE_OR_DIR --out DIR [--noise-db N] [--min-silence S] [--min-seconds S] [--max-seconds S] [--pad S] [--json]`
 

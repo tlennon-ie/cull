@@ -316,6 +316,130 @@ def ingest_audio(
         raise DatasetOpError(str(exc)) from None
 
 
+def audio_env_check() -> dict[str, Any]:
+    """Which interpreter and model paths the audio tools use, and what that
+    interpreter can actually run."""
+    import audio_runtime
+    return audio_runtime.check()
+
+
+def _audio_call(func: Any, *args: Any, **kwargs: Any) -> dict[str, Any]:
+    """Run an audio enrichment step, turning its errors into one client-safe type."""
+    import audio_enrich
+    import audio_runtime
+    try:
+        return func(*args, **kwargs)
+    except (audio_enrich.EnrichError, audio_runtime.AudioRuntimeError) as exc:
+        raise DatasetOpError(str(exc)) from None
+
+
+def audio_analyze(slug: str, *, role: str = "music", redo: bool = False) -> dict[str, Any]:
+    """Propose BPM and key for a job's tracks from librosa signal analysis."""
+    import audio_enrich
+    job = _require_job(slug)
+    return {"slug": job.slug, **_audio_call(
+        audio_enrich.analyze_library, job.slug, role=role, redo=redo)}
+
+
+def audio_caption(
+    slug: str, *, tasks: Sequence[str] = ("caption", "tags"), redo: bool = False,
+    max_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Propose music descriptions / tags with the configured music model."""
+    import audio_enrich
+    job = _require_job(slug)
+    return {"slug": job.slug, **_audio_call(
+        audio_enrich.caption_library, job.slug, tasks=tuple(tasks), redo=redo,
+        max_seconds=max_seconds)}
+
+
+def audio_transcribe(
+    slug: str, *, redo: bool = False, language: str | None = None,
+) -> dict[str, Any]:
+    """Propose transcripts for a job's speech clips with the configured ASR model."""
+    import audio_enrich
+    job = _require_job(slug)
+    return {"slug": job.slug, **_audio_call(
+        audio_enrich.transcribe_library, job.slug, role="speech", redo=redo,
+        language=language)}
+
+
+def audio_lyrics(
+    slug: str, *, engine: str = "qwen", redo: bool = False, separate: bool = False,
+) -> dict[str, Any]:
+    """Propose sung lyrics (``qwen`` / ``moss`` / ``both``), optionally from
+    separated vocals. Stems are written under ``<data>/derived/<slug>/vocals``."""
+    import audio_enrich
+    job = _require_job(slug)
+    work = paths.base_dir() / "derived" / job.slug / "vocals"
+    return {"slug": job.slug, **_audio_call(
+        audio_enrich.lyrics_library, job.slug, engine=engine, redo=redo,
+        separate=separate, work_dir=work if separate else None)}
+
+
+def audio_speakers(
+    slug: str, *, clip_threshold: float | None = None, window_threshold: float | None = None,
+) -> dict[str, Any]:
+    """Flag speech clips whose voice may differ from the rest. Not diarization,
+    and never a verification that a clip is single-speaker."""
+    import audio_library
+    import audio_runtime
+    import audio_speaker
+
+    job = _require_job(slug)
+    clips = [str(t.path) for t in audio_library.iter_tracks(job.slug, role="speech")]
+    if not clips:
+        raise DatasetOpError(f"the audio library of {job.slug!r} has no speech clips")
+    clip_t = audio_speaker.DEFAULT_CLIP_THRESHOLD if clip_threshold is None else clip_threshold
+    window_t = audio_speaker.DEFAULT_WINDOW_THRESHOLD if window_threshold is None \
+        else window_threshold
+    try:
+        result = audio_runtime.run_tool("speaker", {
+            "model": str(audio_runtime.require_model("speaker")), "files": clips})
+    except audio_runtime.AudioRuntimeError as exc:
+        raise DatasetOpError(str(exc)) from None
+    scores = audio_speaker.score_clips(
+        result["results"], clip_threshold=clip_t, window_threshold=window_t)
+    return {"slug": job.slug, "method": result.get("method"), "model": result.get("model"),
+            "failed": result.get("failed", []),
+            **audio_speaker.summarize(scores, clip_threshold=clip_t, window_threshold=window_t)}
+
+
+def audio_proposals(slug: str, *, role: str | None = None) -> dict[str, Any]:
+    """Every model / analysis value still waiting for a person's decision."""
+    import audio_enrich
+    job = _require_job(slug)
+    rows = audio_enrich.open_proposals(job.slug, role=role)
+    return {"slug": job.slug, "open_count": len(rows), "proposals": rows}
+
+
+def _library_track(slug: str, track: str) -> Path:
+    """Resolve ``<source>/<file>`` inside ``slug``'s audio library (no escapes)."""
+    import audio_library
+    root = audio_library.library_dir(slug).resolve()
+    candidate = (root / track).resolve()
+    if root not in candidate.parents or not candidate.is_file():
+        raise DatasetOpError("track must be '<source>/<file>' inside the job's audio library")
+    return candidate
+
+
+def audio_decide(
+    slug: str, track: str, field: str, decision: str, *, method: str | None = None,
+    edited_value: Any = None,
+) -> dict[str, Any]:
+    """Accept (optionally with an edited value) or reject one proposal."""
+    import audio_enrich
+    job = _require_job(slug)
+    if decision not in ("accept", "reject"):
+        raise DatasetOpError("decision must be 'accept' or 'reject'")
+    audio = _library_track(job.slug, track)
+    if decision == "accept":
+        _audio_call(audio_enrich.accept, audio, field, method=method, edited_value=edited_value)
+    else:
+        _audio_call(audio_enrich.reject, audio, field, method=method)
+    return {"slug": job.slug, "track": track, "field": field, "decision": decision}
+
+
 _AUDIO_SUFFIXES: tuple[str, ...] = (".wav", ".flac", ".mp3", ".m4a", ".ogg", ".opus", ".aac")
 
 
@@ -420,4 +544,6 @@ __all__ = [
     "DatasetOpError", "DEFAULT_PAIR_SOURCE", "list_caption_profiles",
     "recaption_job", "ingest_edit_pairs", "pair_info", "pair_manually", "split_scenes",
     "DEFAULT_REFS_SOURCE", "ingest_reference_sets", "ingest_audio", "split_audio",
+    "audio_env_check", "audio_analyze", "audio_caption", "audio_transcribe", "audio_lyrics",
+    "audio_speakers", "audio_proposals", "audio_decide",
 ]

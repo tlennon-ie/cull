@@ -1331,6 +1331,12 @@ def api_vision_workers_toggle():
 # edited via the Job Settings tab — NOT here. This list is credentials, model
 # endpoints, vision-worker selection, throttle, storage roots, and global UX.
 SETTINGS_KEYS: list[str] = [
+    # Audio models: interpreter + local model paths (see audio_runtime.py)
+    "CULL_AUDIO_PYTHON",
+    "CULL_AUDIO_MODEL_MUSIC",
+    "CULL_AUDIO_MODEL_ASR",
+    "CULL_AUDIO_MODEL_SEPARATOR",
+    "CULL_AUDIO_MODEL_SPEAKER",
     # Global UX / runtime
     "BLUR_NSFW_THUMBS",
     "PIPELINE_RECONCILE_SECONDS",

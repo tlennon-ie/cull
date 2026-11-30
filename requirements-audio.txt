@@ -1,0 +1,47 @@
+# cull — dedicated AUDIO-MODEL environment (GPU).
+#
+# cull's main environment stays small: `pip install -e ".[ml]"` pulls the
+# default PyPI torch wheel, which on Windows is CPU-only, and a current
+# transformers. The local audio models cull drives need something different:
+#
+#   * MOSS-Music-8B and Qwen3-ASR are built for transformers 4.57.x and fail
+#     on transformers 5.x;
+#   * an 8B audio-language model needs CUDA torch.
+#
+# So audio models run in THIS separate environment, started as subprocesses by
+# pipeline_code/audio_runtime.py. Create it with:
+#
+#   python tools/setup_audio_env.py            # -> <data>/envs/audio
+#
+# or point cull at any compatible interpreter you already have (a ComfyUI or
+# Twill environment) with CULL_AUDIO_PYTHON=<path to python>, then run
+# `cull audio env check` to see which tools that interpreter can actually run.
+#
+# Nothing here downloads model weights: every model is a local path you set.
+--extra-index-url https://download.pytorch.org/whl/cu128
+
+# CUDA torch: 2.9.1+cu128 is the runtime the MOSS-Music model card documents.
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+
+# Speech recognition (Qwen3-ASR). Pins transformers==4.57.6, which is also
+# what MOSS-Music's bundled model code needs.
+qwen-asr==0.0.6
+transformers==4.57.6
+accelerate
+safetensors
+
+# Signal analysis (BPM / key / duration) and audio I/O.
+librosa
+soundfile
+numpy
+
+# Speaker embeddings (wespeaker ONNX export).
+onnxruntime
+
+# Mel-Band RoFormer vocal separation — the model class only; the weights are
+# a local .safetensors file you point cull at.
+# Pinned: the widely shared vocal checkpoint (MelBandRoformer_fp16.safetensors,
+# from the KimberleyJensen model) matches this version's parameter names
+# exactly; newer releases renamed layers and no longer load it.
+BS-RoFormer==0.3.10

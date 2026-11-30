@@ -78,6 +78,7 @@ class TrackRecord:
     """
 
     role: str = "music"
+    tags: str | None = None
     lyrics: str | None = None
     instrumental: bool = False
     bpm: float | None = None
@@ -91,6 +92,8 @@ class TrackRecord:
     max_db: float | None = None
     silence_ratio: float | None = None
     sources: dict[str, str] = field(default_factory=dict)
+    # Model / analysis results awaiting a person's decision (see audio_enrich).
+    proposals: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,11 @@ def read_record(audio: Path) -> TrackRecord | None:
         known = {k: payload[k] for k in TrackRecord.__dataclass_fields__ if k in payload}
         known["quality_flags"] = tuple(known.get("quality_flags") or ())
         known["sources"] = dict(known.get("sources") or {})
+        known["proposals"] = {
+            str(name): [dict(entry) for entry in entries if isinstance(entry, dict)]
+            for name, entries in dict(known.get("proposals") or {}).items()
+            if isinstance(entries, list)
+        }
         record = TrackRecord(**known)
     except (OSError, ValueError, TypeError) as exc:
         logger.warning("ignoring unreadable track record %s: %s", path, exc)

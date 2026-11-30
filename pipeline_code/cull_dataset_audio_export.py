@@ -59,12 +59,23 @@ class _PlannedTrack:
         return f"{self.track.source}/{self.track.path.name}"
 
 
-def _caption_record(track: Track, kind: str) -> caption_layouts.CaptionRecord:
+def _music_text(track: Track, profile: CaptionProfile | None) -> str:
+    """Tags for a tag-style profile (YuE2) when the track has them, else the
+    prose description."""
+    if profile is not None and profile.style == "music_tags" and track.record.tags:
+        return track.record.tags
+    return track.text
+
+
+def _caption_record(
+    track: Track, kind: str, profile: CaptionProfile | None = None,
+) -> caption_layouts.CaptionRecord:
     record = track.record
     if kind == "speech":
         return caption_layouts.CaptionRecord(text=track.text)
     return caption_layouts.CaptionRecord(
-        text=track.text, lyrics=record.lyrics, instrumental=record.instrumental,
+        text=_music_text(track, profile), lyrics=record.lyrics,
+        instrumental=record.instrumental,
         bpm=record.bpm, keyscale=record.keyscale, timesignature=record.timesignature,
         language=record.language,
     )
@@ -79,9 +90,10 @@ def _plan(
     for track in tracks:
         item_id = cde.make_item_id(track.path.stem, used)
         text, error = "", ""
-        if track.text:
+        if track.text or (kind == "music" and _music_text(track, profile)):
             try:
-                text = caption_layouts.render(profile, _caption_record(track, kind), trigger)
+                text = caption_layouts.render(
+                    profile, _caption_record(track, kind, profile), trigger)
             except caption_layouts.CaptionRenderError as exc:
                 error = str(exc)
         recorded = caption_provenance.read_provenance(track.path)
@@ -152,7 +164,7 @@ def _write_item(
     caption = planned.caption
     if kind == "music" and info is not None and info.duration_s:
         # The measured length goes into the layout (ACE-Step reads <DURATION>).
-        music = _caption_record(track, kind)
+        music = _caption_record(track, kind, profile)
         caption = caption_layouts.render(
             profile, caption_layouts.CaptionRecord(
                 **{**music.__dict__, "duration_s": round(info.duration_s, 3)}), trigger)

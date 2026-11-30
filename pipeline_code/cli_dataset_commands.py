@@ -203,6 +203,116 @@ def cmd_audio_split(args: argparse.Namespace) -> int:
     return cli.EXIT_SUBPROCESS_FAIL if report["failed"] else cli.EXIT_OK
 
 
+def _audio_report(args: argparse.Namespace, label: str, call: Any) -> int:
+    """Run one audio operation and print its report (JSON or one line)."""
+    cli = _cli()
+    try:
+        report = call()
+    except dataset_ops.DatasetOpError as exc:
+        return _fail(args, f"{label} failed: {exc}")
+    failed = report.get("failed") or []
+    if args.json:
+        cli._emit({"ok": not failed, **report}, as_json=True)
+    else:
+        summary = {k: v for k, v in report.items()
+                   if isinstance(v, (int, float, str)) and k != "caveat"}
+        print(f"{label}: {summary}")
+        if report.get("caveat"):
+            print(report["caveat"])
+        for row in report.get("flagged", []):
+            print(f"  FLAGGED {row['file']}: {'; '.join(row['reasons'])}")
+        for row in report.get("proposals", []):
+            value = " ".join(str(row["value"]).split())
+            print(f"  {row['track']} [{row['field']}] by {row['method']}: "
+                  f"{value[:80]}{'…' if len(value) > 80 else ''}  ({row.get('note', '')})")
+        for failure in failed:
+            print(f"  FAILED {failure}", file=sys.stderr)
+    return cli.EXIT_SUBPROCESS_FAIL if failed else cli.EXIT_OK
+
+
+def _job_slug(args: argparse.Namespace) -> tuple[str | None, int]:
+    cli = _cli()
+    job, code = cli._job_or_error(args.job, as_json=args.json)
+    return (job.slug if job else None), code
+
+
+def cmd_audio_env_check(args: argparse.Namespace) -> int:
+    cli = _cli()
+    info = dataset_ops.audio_env_check()
+    env = info.get("environment", {})
+    if args.json:
+        cli._emit({"ok": bool(env.get("ok")), **info}, as_json=True)
+    else:
+        print(f"interpreter: {info['python']} ({info['python_source'] or 'none'})")
+        for role, model in info["models"].items():
+            state = "ok" if model["exists"] else ("MISSING" if model["path"] else "not set")
+            print(f"  model {role:<10} {model['env']} = {model['path']}  [{state}]")
+        if not env.get("ok"):
+            print(f"environment: {env.get('error')}", file=sys.stderr)
+        else:
+            print(f"cuda: {env['cuda']}")
+            for tool, state in env["tools"].items():
+                print(f"  tool {tool:<14} {'usable' if state['usable'] else 'NOT usable: ' + '; '.join(state['problems'])}")
+    return cli.EXIT_OK if env.get("ok") else cli.EXIT_SUBPROCESS_FAIL
+
+
+def cmd_audio_analyze(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio analyze",
+                         lambda: dataset_ops.audio_analyze(slug, redo=args.redo))
+
+
+def cmd_audio_caption(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio caption", lambda: dataset_ops.audio_caption(
+        slug, tasks=args.tasks, redo=args.redo, max_seconds=args.max_seconds))
+
+
+def cmd_audio_transcribe(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio transcribe", lambda: dataset_ops.audio_transcribe(
+        slug, redo=args.redo, language=args.language))
+
+
+def cmd_audio_lyrics(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio lyrics", lambda: dataset_ops.audio_lyrics(
+        slug, engine=args.engine, redo=args.redo, separate=args.separate))
+
+
+def cmd_audio_speakers(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio speakers", lambda: dataset_ops.audio_speakers(
+        slug, clip_threshold=args.clip_threshold, window_threshold=args.window_threshold))
+
+
+def cmd_audio_proposals(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, "audio proposals",
+                         lambda: dataset_ops.audio_proposals(slug, role=args.role))
+
+
+def cmd_audio_decide(args: argparse.Namespace) -> int:
+    slug, code = _job_slug(args)
+    if slug is None:
+        return code
+    return _audio_report(args, f"audio {args.decision}", lambda: dataset_ops.audio_decide(
+        slug, args.track, args.field, args.decision, method=args.method,
+        edited_value=args.value))
+
+
 # ── registration ─────────────────────────────────────────────────────────────
 
 
@@ -312,6 +422,57 @@ def register(sub: Any) -> None:
                           help="Silence kept at each edge, seconds (default 0.1).")
     cli._add_json_flag(p_asplit)
     p_asplit.set_defaults(func=cmd_audio_split)
+
+    def _audio_cmd(name: str, func: Any, help_text: str, job: bool = True) -> Any:
+        parser = audio_sub.add_parser(name, help=help_text)
+        if job:
+            parser.add_argument("--job", default=None, help="Job slug (default: active job).")
+        cli._add_json_flag(parser)
+        parser.set_defaults(func=func)
+        return parser
+
+    _audio_cmd("env-check", cmd_audio_env_check,
+               "Show the audio interpreter, model paths and which tools it can run.", job=False)
+    p = _audio_cmd("analyze", cmd_audio_analyze,
+                   "Propose BPM and key from librosa analysis (estimates, for review).")
+    p.add_argument("--redo", action="store_true", help="Also re-analyze tracks that have values.")
+    p = _audio_cmd("caption", cmd_audio_caption,
+                   "Propose music descriptions and tags with the music model (GPU).")
+    p.add_argument("--tasks", nargs="+", default=["caption", "tags"],
+                   choices=["caption", "tags", "lyrics"])
+    p.add_argument("--max-seconds", type=float, default=None,
+                   help="Listen to at most this much of each track (default 240).")
+    p.add_argument("--redo", action="store_true")
+    p = _audio_cmd("transcribe", cmd_audio_transcribe,
+                   "Propose transcripts for speech clips with the ASR model.")
+    p.add_argument("--language", default=None, help="Force a language (default: detect).")
+    p.add_argument("--redo", action="store_true")
+    p = _audio_cmd("lyrics", cmd_audio_lyrics,
+                   "Propose sung lyrics. Neither engine adds section tags.")
+    p.add_argument("--engine", choices=["qwen", "moss", "both"], default="qwen",
+                   help="qwen = ASR model, moss = music model, both = one proposal from each.")
+    p.add_argument("--separate", action="store_true",
+                   help="Isolate vocals first (ASR engine only).")
+    p.add_argument("--redo", action="store_true")
+    p = _audio_cmd("speakers", cmd_audio_speakers,
+                   "Flag speech clips whose voice may differ from the set (not a verification).")
+    p.add_argument("--clip-threshold", type=float, default=None)
+    p.add_argument("--window-threshold", type=float, default=None)
+    p = _audio_cmd("proposals", cmd_audio_proposals,
+                   "List model / analysis values waiting for a decision.")
+    p.add_argument("--role", choices=["music", "speech"], default=None)
+    for decision in ("accept", "reject"):
+        p = _audio_cmd(decision, cmd_audio_decide,
+                       f"{decision.capitalize()} one proposal (a person's decision).")
+        p.add_argument("--track", required=True, help="'<source>/<file>' in the audio library.")
+        p.add_argument("--field", required=True,
+                       choices=["description", "transcript", "tags", "lyrics", "bpm", "keyscale"])
+        p.add_argument("--method", default=None,
+                       help="Which proposal, when several methods proposed this field.")
+        p.add_argument("--value", default=None,
+                       help="Accept with this edited value instead (recorded as human)."
+                       if decision == "accept" else argparse.SUPPRESS)
+        p.set_defaults(decision=decision)
 
 
 __all__ = ["register", "cmd_caption_profiles", "cmd_caption_run", "cmd_pairs_ingest",
