@@ -229,6 +229,20 @@ dashboard shows it after a `cull-dataset` export; its Export tab also has
 reference sets) and the Audio tab has **Add and analyse audio**; those
 endpoints live in [`dataset_tools_api.py`](pipeline_code/dataset_tools_api.py).
 
+#### `python tools/loader_conformance.py EXPORT_DIR --ai-toolkit REPO --ai-toolkit-python PY [--musubi ...] [--sd-scripts ...] [--json]`
+
+Runs each trainer's OWN dataset loader over an export (CPU, offline, no
+weights; probes in `tools/loader_probes/`) and checks that the trainer would
+train on exactly the manifest's `train` items with the same captions and
+controls. Not in CI: it needs the trainers installed. A pass is half of
+`supported`; the other half is a real training run that saves an adapter.
+Limits: ai-toolkit's model object is a stub, `refs/` and the `val` split are
+not probed. Per-trainer audio clip handling (resampling, windows, drops,
+Twill's speech trainers) is the sourced table in
+[`audio_trainer_rules.py`](pipeline_code/audio_trainer_rules.py), shown by
+`cull export report`. Findings for the Bracket side are in
+[`docs/cull-dataset-contract-addendum.md`](docs/cull-dataset-contract-addendum.md).
+
 #### `cull export validate DIR [--no-hash] [--json]`
 
 Checks any `cull-dataset` export against the v1 contract (paths, ids,
