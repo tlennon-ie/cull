@@ -309,3 +309,89 @@ def test_folder_ingest_is_refused_for_other_machines(client, tail, addr) -> None
 
     assert response.status_code == 403
     assert ops.audio_tracks(SLUG)["track_count"] == 0
+
+
+# -- audio trainer rules ------------------------------------------------------
+
+def test_every_audio_rule_names_its_source_and_pin() -> None:
+    import audio_trainer_rules as rules
+    assert {r.kind for r in rules.RULES} == {"music", "speech"}
+    for rule in rules.RULES:
+        assert rule.confirmed_in and ":" in rule.source, rule.id
+        assert (rule.max_clip_s is None) or rule.over_max, rule.id
+
+
+def test_speech_fit_counts_long_clips_and_the_kokoro_minimum() -> None:
+    import audio_trainer_rules as rules
+
+    fit = {e["trainer"]: e for e in rules.fit(
+        "speech", {"a": 5.0, "b": 25.0, "c": 45.0}, distinct_texts=3)}
+
+    assert fit["qwen3_tts"]["over_max_ids"] == ["c"] and fit["qwen3_tts"]["over_max"] == "dropped"
+    assert fit["kokoro_voice"]["over_max_ids"] == ["b", "c"]
+    assert fit["kokoro_voice"]["meets_min_items"] is False
+    assert fit["voxcpm2"]["over_max_count"] == 0 and fit["voxcpm2"]["unverified"]
+    assert rules.fit("speech", {str(n): 4.0 for n in range(12)},
+                     distinct_texts=12)[2]["meets_min_items"] is True
+
+
+def test_report_includes_trainer_fit_for_audio_only() -> None:
+    import dataset_report
+    music = dataset_report.report_export(FIXTURES / "music")
+    speech = dataset_report.report_export(FIXTURES / "speech")
+    assert [e["trainer"] for e in music["trainer_fit"]] == ["ace_step_15", "yue2"]
+    assert "rejects kind=speech" in speech["trainer_fit_note"]
+    assert "trainer_fit" not in dataset_report.report_export(FIXTURES / "image")
+    assert "Kokoro" in dataset_report.render_text(speech)
+
+
+# -- loader conformance (comparison logic only; the trainers are not in CI) ----
+
+def _conformance():
+    tools = Path(__file__).resolve().parent.parent / "tools"
+    if str(tools) not in sys.path:
+        sys.path.insert(0, str(tools))
+    import loader_conformance
+    return loader_conformance
+
+
+def test_conformance_expected_items_are_the_train_split_only() -> None:
+    lc = _conformance()
+    kind, items = lc.expected_items(FIXTURES / "image")
+    assert kind == "image" and [i["id"] for i in items] == ["img_a", "img_b"]
+    assert items[0]["caption"].startswith("cullfx, ")
+
+
+def test_conformance_passes_when_the_loader_matches_the_manifest() -> None:
+    lc = _conformance()
+    _kind, expected = lc.expected_items(FIXTURES / "image_edit")
+    probe = {"items": [{"path": "x\\data\\EDIT_A.png",
+                        "caption": expected[0]["caption"] + "\n",
+                        "control_paths": ["x/control_1/edit_a.png"]}]}
+    assert lc.compare(expected, probe, check_controls=True) == []
+
+
+def test_conformance_reports_every_kind_of_mismatch() -> None:
+    lc = _conformance()
+    _kind, expected = lc.expected_items(FIXTURES / "image_edit")
+    wrong = {"items": [{"path": "data/edit_a.png", "caption": "", "control_paths": []},
+                       {"path": "val/data/stray.png", "caption": "x"}],
+             "discovered_but_not_yielded": ["data/short.mp4"],
+             "images_skipped_no_caption": ["data/bare.png"]}
+
+    problems = "\n".join(lc.compare(expected, wrong, check_controls=True))
+
+    for needle in ("caption differs", "control image was not paired", "stray: loaded by",
+                   "short: found but not yielded", "bare: silently skipped"):
+        assert needle in problems, needle
+    assert lc.compare(expected, {"items": []}, check_controls=True) == [
+        "edit_a: in the manifest but the trainer did not load it"]
+    assert lc.compare(expected, {"error": "ValueError: boom"}, check_controls=True) == [
+        "loader raised: ValueError: boom"]
+
+
+def test_conformance_needs_a_trainer_and_a_real_export(tmp_path, capsys) -> None:
+    lc = _conformance()
+    with pytest.raises(SystemExit):
+        lc.main([str(FIXTURES / "image")])
+    assert lc.main([str(tmp_path), "--musubi", "x", "--musubi-python", "y"]) == 2
