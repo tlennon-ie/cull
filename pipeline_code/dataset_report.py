@@ -17,6 +17,7 @@ from pathlib import Path
 from statistics import median
 from typing import Any, Iterable
 
+import audio_trainer_rules
 import caption_layouts
 import caption_profiles
 import clip_rules
@@ -105,6 +106,7 @@ def _caption_part(root: Path, items: list[dict[str, Any]], profile_id: str | Non
         except (KeyError, ValueError):
             limit = None
     estimates: dict[str, int] = {}
+    texts: set[str] = set()
     for item in items:
         rel = item.get("caption_file")
         if not isinstance(rel, str):
@@ -113,10 +115,11 @@ def _caption_part(root: Path, items: list[dict[str, Any]], profile_id: str | Non
         if root not in path.parents or not path.is_file():
             continue
         try:
-            estimates[str(item.get("id"))] = caption_layouts.estimate_tokens(
-                path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        estimates[str(item.get("id"))] = caption_layouts.estimate_tokens(text)
+        texts.add(" ".join(text.split()).lower())
     over = sorted(k for k, v in estimates.items() if limit is not None and v > limit)
     return {
         "profile": profile_id, "token_limit": limit,
@@ -124,6 +127,7 @@ def _caption_part(root: Path, items: list[dict[str, Any]], profile_id: str | Non
         "over_limit_count": len(over), "over_limit_ids": over[:_MAX_LISTED],
         "sources": _counts(i.get("caption_source") or "unknown" for i in items),
         "reviewed": sum(1 for i in items if i.get("reviewed") is True),
+        "distinct_texts": len(texts),
         "note": "token counts are estimates, not the trainer's tokenizer",
     }
 
@@ -146,8 +150,9 @@ def report_export(export_dir: str | Path, *, clip_rule: str | None = None) -> di
         "controls_per_item": _counts(len(i.get("controls") or []) for i in items),
         "references_per_item": _counts(len(i.get("references") or []) for i in items),
         "minimum_item_count": None,
-        "minimum_item_count_note": "UNVERIFIED - cull has no confirmed minimum for any "
-                                   "trainer, so it does not judge whether this is enough",
+        "minimum_item_count_note": "UNVERIFIED - apart from any trainer rule listed "
+                                   "above, cull has no confirmed minimum, so it does not "
+                                   "judge whether this is enough",
     }
     if kind in ("image", "image_edit", "video", "video_ref"):
         report["frames"] = _image_part(items)
@@ -155,6 +160,12 @@ def report_export(export_dir: str | Path, *, clip_rule: str | None = None) -> di
         report["video"] = _video_part(items, clip_rule)
     if kind in ("music", "speech"):
         report["audio"] = _audio_part(items)
+        durations = {str(i.get("id")): float(i["duration_s"]) for i in items
+                     if isinstance(i.get("duration_s"), (int, float))}
+        report["trainer_fit"] = audio_trainer_rules.fit(
+            kind, durations, report["captions"]["distinct_texts"])
+        if kind == "speech":
+            report["trainer_fit_note"] = audio_trainer_rules.SPEECH_LAYOUT_NOTE
     return report
 
 
@@ -182,6 +193,17 @@ def render_text(report: dict[str, Any]) -> str:
         d = audio["duration_s"]
         lines.append(f"audio: {d['total']} s total, {d['min']}..{d['max']} s; "
                      f"sample rates {', '.join(audio['sample_rates']) or '?'}")
+    for entry in report.get("trainer_fit", []):
+        parts = [f"resamples to {entry['sample_rate']} Hz"]
+        if entry["max_clip_s"] is not None:
+            parts.append(f"{entry['over_max_count']} clip(s) over {entry['max_clip_s']:g} s "
+                         f"would be {entry['over_max'].replace('_', ' ')}")
+        if "min_items" in entry:
+            parts.append(f"needs {entry['min_items']} distinct clips: "
+                         f"{'met' if entry['meets_min_items'] else 'NOT met'}")
+        if entry["unverified"]:
+            parts.append("unverified: " + ", ".join(entry["unverified"]))
+        lines.append(f"  {entry['label']}: " + "; ".join(parts))
     cap = report["captions"]
     if cap["token_estimate"]:
         t = cap["token_estimate"]

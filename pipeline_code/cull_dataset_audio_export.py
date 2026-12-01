@@ -10,7 +10,9 @@ copied byte for byte, anything else is decoded to FLAC in the export (the
 library file is untouched). ``duration_s`` / ``sample_rate`` / ``channels``
 are measured from the exported file; ``bpm`` / ``keyscale`` / ``language``
 appear only when the user supplied them. Nothing is invented and no track is
-segmented (per-trainer segment-length rules are UNVERIFIED).
+segmented, trimmed or resampled: every trainer resamples and windows on its
+own. What each trainer does with long clips is recorded in
+:mod:`audio_trainer_rules` and shown by ``cull export report``.
 
 The same refusals as other kinds apply: no text, a scraped or unknown-origin
 text (unless ``allow_source_prompts``), and — for speech — an unreviewed ASR
